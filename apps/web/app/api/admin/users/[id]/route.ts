@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MIN_PASSWORD_CHARS } from "@digestor/core";
 import { adjustCredit, getUser, grantCredit, setPassword, setUserLimits, setUserStatus, type Db } from "@digestor/core/server";
 import { requireAdmin } from "@/lib/currentUser";
 import { errorResponse } from "@/lib/http";
@@ -18,7 +19,7 @@ const BodySchema = z
       })
       .partial()
       .strict(),
-    password: z.string().min(10).max(1000),
+    password: z.string().min(MIN_PASSWORD_CHARS).max(1000),
   })
   .partial()
   .strict();

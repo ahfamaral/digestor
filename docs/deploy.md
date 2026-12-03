@@ -54,7 +54,7 @@ Fill in every variable:
 | `DATABASE_URL`, `TEST_DATABASE_URL`, `DATA_DIR` | Leave as in `.env.example`; compose overrides them inside the containers (host `postgres`, `/data`). |
 | `ANTHROPIC_API_KEY` | Your Anthropic API key (context agent, clip finder). |
 | `ASSEMBLYAI_API_KEY` | Your AssemblyAI API key (transcription). |
-| `APP_PASSWORD` | **Required.** A strong password, for example from `openssl rand -base64 24`. The app is public, and compose refuses to start `web` without it. Wrong passwords are throttled per client address (5 in 10 minutes), read from `X-Forwarded-For`, which Caddy sets to the real peer. Putting a CDN or another proxy in front of Caddy would make every client look like that proxy's address. |
+| `MIN_FREE_DISK_GB` | New uploads, YouTube links and "Clip this speech" are refused with "The server is full right now. Please try again later." when the data disk has less free space than this (default 5). `0` turns the guard off. A disk the web app can't measure (`statfs` fails) lets the upload through and logs `disk guard: measuring the data disk failed`. The admin page shows free and total space. |
 | `MAX_UPLOAD_GB` | Upload limit (default 5). |
 | `VIDEO_RETENTION_DAYS` | Source videos (and the pipeline run rows) older than this are removed daily at 03:00 UTC (default 14). Sessions, briefings, thumbnails and rendered clips stay. Sessions still processing are never touched. If you change it, also change the "after 14 days" wording of `VIDEO_REMOVED` in `packages/core/src/upload.ts`. |
 | `POSTGRES_PASSWORD` | **Required.** The database password, letters and digits only (it goes inside `DATABASE_URL`), for example `openssl rand -hex 24`. Compose refuses to start without it. It only takes effect when the `pgdata` volume is first created: on a server that already has data, also run `docker compose -f docker-compose.yml -f docker-compose.prod.yml exec postgres psql -U digestor -d digestor -c "ALTER USER digestor PASSWORD '<the new password>'"` before restarting. |
@@ -74,7 +74,7 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 
 The first build takes several minutes. `migrate` applies the database migrations and exits; `web` and `worker` start after it succeeds. Caddy then obtains a certificate for `PUBLIC_HOSTNAME`.
 
-Open `https://<PUBLIC_HOSTNAME>`: you should see the login page with a valid certificate. Then run the manual checklist in [`scripts/smoke.md`](../scripts/smoke.md) against the deployed site.
+Open `https://<PUBLIC_HOSTNAME>`: you should see the sign-in page with a valid certificate. On a new server, give the first admin a sign-in (step 3 of the accounts section below) before anything else. Then run the manual checklist in [`scripts/smoke.md`](../scripts/smoke.md) against the deployed site.
 
 To save typing, set `export COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml` in your shell profile; then plain `docker compose ...` uses both files. The commands below spell them out.
 
@@ -107,6 +107,31 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
 
 Migrations run automatically through the `migrate` service before `web` and `worker` restart. A job interrupted by the restart is retried automatically; one that was mid-run can take up to its 4-hour expiry before it is picked up again, so prefer updating when nothing is processing. Old images can be removed with `docker image prune`.
+
+### Once, when updating to accounts (migration 0040)
+
+This update replaces the shared password (`APP_PASSWORD`) with accounts: anyone can register, nobody spends until the admin approves them and gives them credit. Migrations 0040 (`users`, `auth_sessions`, `credit_entries`, `sessions.is_public`, and the first admin's row `owner`, which already owns every existing session, clip, Ask thread and report) and 0041 (custom persons made by the pipeline go to `owner`). Nothing is reassigned: the owner keeps the id `owner`. Update when nothing is processing, never on demo day. First `C="docker compose -f docker-compose.yml -f docker-compose.prod.yml"`.
+
+1. **Back up the database** (see Backups): `$C exec -T postgres pg_dump -U digestor -d digestor -Fc > digestor-$(date +%F)-before-accounts.dump`, and copy it off the server. Check `df -h /` (at least 15 GB free before the build).
+2. **`.env`:** delete the `APP_PASSWORD` line (compose no longer reads it; nothing checks it any more). Set `MIN_FREE_DISK_GB=5`. Leave `VIDEO_RETENTION_DAYS` as it is for now (step 6). Then `git pull` and `$C up -d --build`; `migrate` applies 0040 and 0041. From now on every page except the sign-in, register, legal pages and the Câmara monitor asks for an account.
+3. **Give the owner a sign-in** (the `owner` row has no password until then, so nobody can sign in as it). The password is read from `ADMIN_PASSWORD` only (at least 10 characters), never typed on the command line:
+
+   ```bash
+   read -rs ADMIN_PASSWORD && export ADMIN_PASSWORD
+   $C exec -e ADMIN_PASSWORD worker pnpm --filter @digestor/worker exec tsx scripts/create-admin.ts you@example.com
+   unset ADMIN_PASSWORD
+   ```
+
+   It prints `The admin signs in as you@example.com.` Running it again changes the email or password and signs the owner out everywhere. It refuses an invalid email, a short password, or an email another account already has.
+4. **Sign in** at `https://<PUBLIC_HOSTNAME>/login` with that email: the Sessions page lists every existing video, with its clips and Ask threads. The app bar shows "Admin" and, once people register, "N waiting".
+5. **Demo videos:** on `/admin`, under "Demo videos", tick "Public" for the videos other users may look at (read only: no editing, no paid action, no downloads). A public session keeps its video, run row, Ask threads and search index past `VIDEO_RETENTION_DAYS`. A session whose video was already removed can be made public, but it won't play (the admin page marks it "Video removed").
+6. **Retention back to 14 days**, only after step 5: set `VIDEO_RETENTION_DAYS=14` in `.env` and `$C up -d worker`. The next daily clean-up (03:00 UTC) removes the source video, audio, preview, run row, Ask threads and search index of every *non-public* session older than 14 days (their analyses, clips and Ask answers stay; their clips are frozen). Public sessions are skipped.
+7. **Check it live** with a second account in a private window: register, see "Your account is waiting for approval…", the demo videos and the monitor, every paid button disabled; approve it on `/admin` with a little credit, start one cheap action (an Ask question on an own video costs $0.01), and see the credit drop. Then suspend that test account (accounts can't be deleted from the app).
+8. **Stray file:** `~/uploads/merkel-osang.mp4` (1.5 GB, outside the app's volumes) is the owner's call: delete it (`rm ~/uploads/merkel-osang.mp4`) once the Merkel interview is on the server as a public demo session, or keep it as the upload source until then. It takes space on the same disk the guard measures.
+
+**Behind Caddy.** Login throttling reads the client address from the first `X-Forwarded-For` value: Caddy's `reverse_proxy` replaces whatever a client sent with the real peer address (the client is not a trusted proxy), and `web` publishes no port, so only Caddy reaches it. A CDN or another proxy in front of Caddy would make every client look like that proxy's address. Sign-in, register and sign-out refuse a cross-site `Origin` (CSRF): the check compares the `Origin` host with `X-Forwarded-Host` / `Host` (Caddy passes the browser's), never with the server's own URL, which behind Caddy is the container's listen address (`https://0.0.0.0:3000`).
+
+**Rollback.** 0040 and 0041 add tables and a column with a default, and 0041 only changes `persons.created_by` of custom persons to `owner`, so the previous code runs on the new schema; it needs `APP_PASSWORD` back in `.env` (its compose file requires it). Credit entries and accounts made meanwhile stay in the database unused.
 
 ### Rollout of the capstone-push branch (migrations 0026–0033), in this order
 
@@ -144,7 +169,7 @@ One update brings Ask on LangGraph with approval (0026), word counts (0027), Ask
    ```
 
    Expect about 2 hours or more of CPU on 2 vCPU (dev, 4 CPUs: 38 min for 7,899 speeches, 27 min for 39,646 bills). Watch `free -m` and `docker stats` in a second shell; if swap fills, stop it (Ctrl-C) and rerun later, it continues. While the worker is stopped the topic search shows word results with "Search by meaning isn't available right now", and nothing is processed (no analysis, render or Ask), so start no upload meanwhile. After `up -d worker`, check `docker stats` for Chroma's memory with the three collections loaded (the worker warms the vote and bill collections at startup).
-7. **Export gate check:** for each session listed in step 1, open its Export page (or `curl` `/api/sessions/<id>/download?choice=files&check=1` with the password cookie) and compare with the rendered count. A clip whose video no longer shows has a failing checklist on Prepare: fix it there (rebuild an outdated track, acknowledge or fix the warning) before the demo.
+7. **Export gate check:** for each session listed in step 1, open its Export page (or `curl` `/api/sessions/<id>/download?choice=files&check=1` with the sign-in cookie) and compare with the rendered count. A clip whose video no longer shows has a failing checklist on Prepare: fix it there (rebuild an outdated track, acknowledge or fix the warning) before the demo.
 8. **Next morning:** `$C logs worker | grep monitor.refresh` (the first refresh after the update reads the party blocs) and `$C logs worker | grep monitor.embed` (the daily catch-up at 10:00 UTC, now small).
 9. **Leave `MONITOR_CLIP_ENABLED` unset** on this server (YouTube blocks its IP; see migration 0032 below). 0028 and 0029 (Ask across videos) need nothing.
 10. **User test:** `docs/capstone/user-test.md` needs this branch deployed *and* the Osang × Merkel interview run on production (upload it there and let it reach `ready` before the test).
@@ -351,7 +376,7 @@ Speaker names for German sittings come from the Bundestag's open-data Plenarprot
 You can run the production stack on your laptop next to the dev stack by using a separate compose project and other ports (so dev data is untouched):
 
 ```
-PUBLIC_HOSTNAME=localhost HTTP_PORT=8080 HTTPS_PORT=8443 APP_PASSWORD=<something> POSTGRES_PASSWORD=<letters-and-digits> \
+PUBLIC_HOSTNAME=localhost HTTP_PORT=8080 HTTPS_PORT=8443 POSTGRES_PASSWORD=<letters-and-digits> \
   docker compose -p digestor-prod -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
 

@@ -130,8 +130,8 @@ Configure `.env` (`cp .env.example .env`):
 | `OPENROUTER_API_KEY` | Needed with `LLM_PROVIDER=openrouter` (replaces `ANTHROPIC_API_KEY`); the monitor's query translation also uses it (without it, search words are used as typed) |
 | `API_DATA_GOV_KEY` | Optional: the US House and US Senate records (GovInfo). `BUNDESTAG_DIP_API_KEY` is an optional fallback for finding Bundestag records |
 | `OPENROUTER_MODEL_REASONING`, `OPENROUTER_MODEL_FAST` | Optional OpenRouter model ids; blank = `anthropic/claude-sonnet-5.5` and `anthropic/claude-haiku-5.5` |
-| `APP_PASSWORD` | Optional; leave empty to disable the password gate |
-| `MAX_UPLOAD_GB` | Upload size limit (default 5) |
+| `MAX_UPLOAD_GB` | Upload size limit over every account's own limit (default 5) |
+| `MIN_FREE_DISK_GB` | New videos are refused below this much free space on the data disk (default 5; `0` = off) |
 | `VIDEO_RETENTION_DAYS` | How long the source video is kept (default 14): `original.*`, `audio.mp3`, `proxy.mp4`, the pipeline run row, the session's paused Ask threads and its search index are deleted; analyses, selections, rendered clips and Ask's questions and answers (which quote the transcript) stay |
 | `MONITOR_VIDEO_ENABLED` | Optional, monitor only: `true` lets the worker place speeches in their plenary videos from YouTube captions. Leave it off on a server whose IP YouTube blocks |
 | `MONITOR_CLIP_ENABLED` | Optional, monitor only: `true` shows "Clip this speech" (downloads part of a plenary video with yt-dlp). Off on a server whose IP YouTube blocks |
@@ -145,7 +145,7 @@ pnpm db:migrate
 pnpm --filter @digestor/web dev
 ```
 
-Open http://localhost:3000. A manual end-to-end checklist is in `scripts/smoke.md`. Without API keys the app still starts: anything AI fails with a friendly "… is not set on the server." message, while cutting and rendering keep working.
+Give the first admin (the `owner` account, which owns every session made before accounts) an email and a password once: `read -rs ADMIN_PASSWORD && export ADMIN_PASSWORD`, then `docker compose exec -e ADMIN_PASSWORD worker pnpm --filter @digestor/worker exec tsx scripts/create-admin.ts you@example.com`. Open http://localhost:3000 and sign in; other people register at `/register` and wait for the admin's approval and credit on `/admin`. A manual end-to-end checklist is in `scripts/smoke.md`. Without API keys the app still starts: anything AI fails with a friendly "… is not set on the server." message, while cutting and rendering keep working.
 
 Never install ffmpeg or yt-dlp on the host; they run inside the worker container.
 
@@ -321,7 +321,7 @@ Digestor handles real people's words and faces, and its output is meant to be pu
 
 **Risk.** Video, audio and transcripts of identifiable people go to third parties.
 
-**What the code does.** The audio goes to AssemblyAI (transcription, United States). Transcript text and prompts go to the LLM provider chosen with `LLM_PROVIDER`: Anthropic or OpenRouter (which forwards to the model's vendor). Embeddings for Ask are computed locally. Files stay on the server's own disk. The source video, audio, preview copy, the pipeline run row (which holds the context answers), the session's paused Ask threads and its search index are deleted after `VIDEO_RETENTION_DAYS` (default 14); analyses, selections, thumbnails, rendered clips and the Ask questions and answers (per video and across videos, which quote transcript text) stay. Once the video is removed, kept clips are frozen. The password gate (`APP_PASSWORD`) can limit access.
+**What the code does.** The audio goes to AssemblyAI (transcription, United States). Transcript text and prompts go to the LLM provider chosen with `LLM_PROVIDER`: Anthropic or OpenRouter (which forwards to the model's vendor). Embeddings for Ask are computed locally. Files stay on the server's own disk. The source video, audio, preview copy, the pipeline run row (which holds the context answers), the session's paused Ask threads and its search index are deleted after `VIDEO_RETENTION_DAYS` (default 14); analyses, selections, thumbnails, rendered clips and the Ask questions and answers (per video and across videos, which quote transcript text) stay. Once the video is removed, kept clips are frozen. Sessions the admin marks public (demo videos) are never cleaned up. Accounts hold an email and a scrypt password hash; each user sees only their own videos, clips, Ask threads and reports, and public demo videos read only.
 
 **Still open.** Transcripts, analyses and Ask answers are kept with no expiry, and there is no delete-session or delete-my-data function for the people who appear in a video. Data processing agreements with the vendors and a legal basis per use (journalism exemptions differ in Germany and Brazil) are the operator's job, not something the app provides.
 
@@ -377,6 +377,7 @@ Still open (all small):
 - Câmara monitor (preview, done): deputies, plenary speeches and roll calls since 1 Feb 2026, searchable in any language.
 - Capstone round (done, 13 Nov 2026): Ask on LangGraph with approval before any change, a verify step and clip packages; Ask across videos; audio-only sessions checked end to end; in the monitor, search by meaning, vote and bill filters (including "Different from the party's guidance"), words used more than the chamber, "Ask the record" and "Clip this speech"; evaluation of the Osang × Merkel interview, Ask and monitor search.
 - AI goes first (done, 21 Nov 2026): after the capstone review, Ask moved to the front: a goal at upload starts Ask when the video is ready, Ask docks beside the Briefing and works on Prepare, asks one clarifying question when needed, and can list, update and replace existing clips, with stale approval cards refused.
+- Public accounts (done on dev, 4 Dec 2026, not deployed yet): register and sign in with email and password, the admin approves each account and gives it credit in dollars, every paid action is charged its estimate first (videos reserve the account's longest length and give back the rest), per-account limits, a disk guard, read-only demo videos, an admin page, Impressum and privacy pages.
 - After the 1 Dec demo: paired clips (an attack and its reply, minutes apart, joined into one clip with a cut); a chat-first session screen (chat beside the draft clips).
 - Next: the owner's review of the newer golden files (Osang interview, Bundestag, US House, Ask, monitor search); a Câmara golden video for the speaker names; for the monitor, earlier years of the legislature (2023–2025), possibly Chile after a research pass.
 - After that: a Tracker of people for all three countries (everyone, with search; stable person records across elections and mandates).

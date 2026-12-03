@@ -1,3 +1,6 @@
+/** The shortest password an account takes (register, the admin's reset, `scripts/create-admin.ts`). */
+export const MIN_PASSWORD_CHARS = 10;
+
 /** Trim and lower-case an email; null when it isn't one address with a dotted domain (≤ 254 characters). */
 export function normaliseEmail(raw: string): string | null {
   const e = raw.trim().toLowerCase();

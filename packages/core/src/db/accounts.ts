@@ -3,7 +3,7 @@ import { and, asc, count, desc, eq, gt, lt } from "drizzle-orm";
 import type { Db } from "./client.ts";
 import { authSessions, sessions, users } from "./schema.ts";
 import { hashPassword } from "../password.ts";
-import { normaliseEmail } from "../accountsText.ts";
+import { MIN_PASSWORD_CHARS, normaliseEmail } from "../accountsText.ts";
 
 export type { UserRole, UserStatus } from "./schema.ts";
 export type User = typeof users.$inferSelect;
@@ -99,6 +99,28 @@ export async function setPassword(db: Pick<Db, "transaction">, id: string, passw
   await db.transaction(async (tx) => {
     await tx.update(users).set({ passwordHash }).where(eq(users.id, id));
     await tx.delete(authSessions).where(eq(authSessions.userId, id));
+  });
+}
+
+export type SetLoginResult = "ok" | "invalid_email" | "short_password" | "email_taken" | "no_user";
+
+/**
+ * Gives an existing account (the migration's `owner` row, from `scripts/create-admin.ts`) an email and a password, and
+ * signs it out everywhere. Refuses an invalid email, a password under `MIN_PASSWORD_CHARS`, or an email another account
+ * has; nothing changes then. Role, status and limits are left as they are.
+ */
+export async function setUserLogin(db: Pick<Db, "transaction">, id: string, a: { email: string; password: string }): Promise<SetLoginResult> {
+  const email = normaliseEmail(a.email);
+  if (!email) return "invalid_email";
+  if (a.password.length < MIN_PASSWORD_CHARS) return "short_password";
+  const passwordHash = await hashPassword(a.password);
+  return db.transaction(async (tx) => {
+    const [other] = await tx.select({ id: users.id }).from(users).where(eq(users.email, email));
+    if (other && other.id !== id) return "email_taken";
+    const updated = await tx.update(users).set({ email, passwordHash }).where(eq(users.id, id)).returning({ id: users.id });
+    if (updated.length === 0) return "no_user";
+    await tx.delete(authSessions).where(eq(authSessions.userId, id));
+    return "ok";
   });
 }
 

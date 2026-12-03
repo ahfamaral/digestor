@@ -70,8 +70,9 @@ services:
       # the container values win over the host values in .env
       DATABASE_URL: postgres://digestor:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/digestor
       DATA_DIR: /data
-      APP_PASSWORD: ${APP_PASSWORD:?set APP_PASSWORD in .env - the app is public in production}
       MAX_UPLOAD_GB: ${MAX_UPLOAD_GB:-5}
+      # new videos are refused below this much free space on the data disk; 0 turns the guard off
+      MIN_FREE_DISK_GB: ${MIN_FREE_DISK_GB:-5}
       # the monitor's search by meaning (worker's internal HTTP); unreachable = word search only, with a note
       WORKER_URL: http://worker:8790
     volumes:

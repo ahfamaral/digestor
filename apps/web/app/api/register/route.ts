@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { normaliseEmail } from "@digestor/core";
+import { MIN_PASSWORD_CHARS, normaliseEmail } from "@digestor/core";
 import { createUser } from "@digestor/core/server";
 import { checkPost } from "@/lib/sameOrigin";
 import { errorResponse } from "@/lib/http";
@@ -7,7 +7,6 @@ import { clientIp, isThrottled, recordWrong } from "@/lib/loginThrottle";
 import { getServer } from "@/lib/server";
 
 const RegisterSchema = z.object({ email: z.string().max(300), password: z.string().max(1000) });
-const MIN_PASSWORD_CHARS = 10;
 
 /**
  * Creates a pending account. Answers `{ ok: true }` whether or not the email already had one (no account enumeration:

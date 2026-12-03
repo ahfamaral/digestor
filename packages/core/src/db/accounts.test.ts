@@ -1,13 +1,14 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import pg from "pg";
 import { eq } from "drizzle-orm";
 import { createDb, type Db } from "./client.ts";
 import {
   createAuthSession, createUser, deleteAuthSession, deleteExpiredAuthSessions, deleteUserSessions, findUserByEmail, getUser, setPassword,
-  setUserLimits, setUserStatus, userForToken,
+  setUserLimits, setUserLogin, setUserStatus, userForToken,
 } from "./accounts.ts";
+import { users } from "./schema.ts";
 import { authSessions } from "./schema.ts";
-import { normaliseEmail } from "../accountsText.ts";
+import { MIN_PASSWORD_CHARS, normaliseEmail } from "../accountsText.ts";
 import { verifyPassword } from "../password.ts";
 
 let db: Db;
@@ -118,5 +119,37 @@ describe("auth sessions", () => {
     const t2 = (await createAuthSession(db, u.id)).token;
     await deleteUserSessions(db, u.id);
     expect(await userForToken(db, t2)).toBeNull();
+  });
+});
+
+describe("setUserLogin (scripts/create-admin.ts)", () => {
+  // The owner row is shared by every test file: put back what the migration wrote.
+  afterEach(async () => {
+    await db.update(users).set({ email: "owner@localhost", passwordHash: "" }).where(eq(users.id, "owner"));
+  });
+
+  it("gives the migration's owner row a normalised email and a hashed password, and signs it out everywhere", async () => {
+    const old = (await createAuthSession(db, "owner")).token;
+    expect(await setUserLogin(db, "owner", { email: " Boss@Example.COM ", password: "long enough pw" })).toBe("ok");
+    const owner = (await getUser(db, "owner"))!;
+    expect(owner).toMatchObject({ email: "boss@example.com", role: "admin", status: "approved", maxVideoMinutes: 600 });
+    expect(owner.passwordHash).not.toContain("long enough pw");
+    expect(await verifyPassword("long enough pw", owner.passwordHash)).toBe(true);
+    expect(await userForToken(db, old)).toBeNull();
+    expect((await findUserByEmail(db, "boss@example.com"))!.id).toBe("owner");
+  });
+  it("runs again with a new password (same email)", async () => {
+    await setUserLogin(db, "owner", { email: "boss@example.com", password: "first password" });
+    expect(await setUserLogin(db, "owner", { email: "boss@example.com", password: "second password" })).toBe("ok");
+    expect(await verifyPassword("second password", (await getUser(db, "owner"))!.passwordHash)).toBe(true);
+  });
+  it("refuses an invalid email, a short password, an email another account has, and an unknown user; nothing changes", async () => {
+    expect(MIN_PASSWORD_CHARS).toBe(10);
+    await createUser(db, { email: "taken@example.com", password: "whatever pw" });
+    expect(await setUserLogin(db, "owner", { email: "not-an-email", password: "long enough pw" })).toBe("invalid_email");
+    expect(await setUserLogin(db, "owner", { email: "boss@example.com", password: "9 chars!!" })).toBe("short_password");
+    expect(await setUserLogin(db, "owner", { email: "TAKEN@example.com", password: "long enough pw" })).toBe("email_taken");
+    expect(await setUserLogin(db, "nobody", { email: "boss@example.com", password: "long enough pw" })).toBe("no_user");
+    expect(await getUser(db, "owner")).toMatchObject({ email: "owner@localhost", passwordHash: "" });
   });
 });

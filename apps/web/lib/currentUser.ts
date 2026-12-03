@@ -1,4 +1,5 @@
 import { cookies } from "next/headers";
+import { connection } from "next/server";
 import { userForToken, type User } from "@digestor/core/server";
 import { SESSION_COOKIE, looksLikeToken, sessionCookieFrom } from "@/lib/auth";
 import { errorResponse } from "@/lib/http";
@@ -29,6 +30,7 @@ export function setUserForTests(user: CurrentUser | null | undefined): void {
  */
 export async function getCurrentUser(req?: Request): Promise<CurrentUser | null> {
   if (testUser !== undefined) return testUser;
+  if (!req) await connection(); // pages: per request, never prerendered (`userForToken` reads the clock)
   const token = req ? sessionCookieFrom(req) : (await cookies()).get(SESSION_COOKIE)?.value;
   if (!looksLikeToken(token)) return null;
   const user = await userForToken(getServer().db, token!);
