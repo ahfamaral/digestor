@@ -139,7 +139,8 @@ export async function loadBriefingPage(db: Db, session: Session, access: Access 
       source: session.source,
       sourceUrl: session.sourceUrl,
       sourceStartMs: session.sourceStartMs,
-      goal: session.goal,
+      // The goal is the owner's note to Ask: a viewer gets no Ask, so not the note either.
+      goal: access === "owner" ? session.goal : null,
     },
     askStarted: asks.length > 0,
     analysis: {

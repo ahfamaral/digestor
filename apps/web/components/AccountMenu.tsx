@@ -1,11 +1,17 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { SignOutButton } from "@/components/SignOutButton";
 import { t } from "@/lib/i18n";
 
 type Me = { email: string; role: string; creditUsd: number | null; pendingUsers?: number };
+
+/** The open phone menu closes on Escape (anywhere) and on a press outside it, like any other menu. */
+export function closesMenu(e: { type: string; key?: string }, inside: boolean): boolean {
+  if (e.type === "keydown") return e.key === "Escape";
+  return e.type === "pointerdown" && !inside;
+}
 
 /**
  * The signed-in user's email, their credit (not for admins, who have no limit) and Sign out. A client component that asks
@@ -13,6 +19,24 @@ type Me = { email: string; role: string; creditUsd: number | null; pendingUsers?
  */
 export function AccountMenu() {
   const [me, setMe] = useState<Me | null>(null);
+  const menuRef = useRef<HTMLDetailsElement>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  useEffect(() => {
+    const menu = menuRef.current;
+    if (!menuOpen || !menu) return;
+    const onEvent = (e: KeyboardEvent | PointerEvent) => {
+      if (!closesMenu({ type: e.type, key: "key" in e ? e.key : undefined }, menu.contains(e.target as Node | null))) return;
+      menu.open = false;
+      // Escape hands focus back to "Account"; a press elsewhere leaves it where it went.
+      if (e.type === "keydown") menu.querySelector("summary")?.focus();
+    };
+    document.addEventListener("keydown", onEvent);
+    document.addEventListener("pointerdown", onEvent);
+    return () => {
+      document.removeEventListener("keydown", onEvent);
+      document.removeEventListener("pointerdown", onEvent);
+    };
+  }, [menuOpen]);
   useEffect(() => {
     let live = true;
     fetch("/api/me")
@@ -40,7 +64,7 @@ export function AccountMenu() {
         <SignOutButton />
       </div>
       {/* Below sm everything folds into one "Account" disclosure so the bar never overflows. */}
-      <details className="relative sm:hidden">
+      <details ref={menuRef} onToggle={(e) => setMenuOpen(e.currentTarget.open)} className="relative sm:hidden">
         <summary className="inline-flex h-8 cursor-pointer list-none items-center rounded-lg px-2 text-sm font-medium text-muted-foreground outline-none hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 [&::-webkit-details-marker]:hidden">
           {t("account.menu")}
         </summary>

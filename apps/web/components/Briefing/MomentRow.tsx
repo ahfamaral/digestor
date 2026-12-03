@@ -12,6 +12,7 @@ import { insideApproved } from "@/lib/briefingData";
 import { CopyQuote } from "@/components/CopyQuote";
 import { quoteSpeakers, quoteWithSource, sourceLink } from "@/lib/quoteSource";
 import type { MomentView } from "@/lib/briefingFilters";
+import { READ_ONLY_NOTE_ID, useReadOnly } from "@/components/ReadOnly";
 import { cn } from "@/lib/utils";
 import { t, type MessageKey } from "@/lib/i18n";
 
@@ -84,6 +85,8 @@ export function MomentRow({
   const playerLabel = t("preview.playerLabel", { title: m.title });
   const status = view.status ?? "proposed";
   const inside = view.status === "approved" ? insideApproved(m.id, ctx.approvedIds, ctx.views) : null;
+  // Read only: the owner's decision still shows, but the buttons are blocked (focusable, pointing at the banner's reason).
+  const readOnly = useReadOnly().readOnly;
 
   return (
     <li
@@ -225,8 +228,10 @@ export function MomentRow({
                 type="button"
                 aria-pressed={on}
                 aria-label={t(b.label, { title: m.title })}
-                onClick={() => ctx.onStatus(m.id, b.status)}
-                className={cn(STATUS_BTN, on && b.on)}
+                aria-disabled={readOnly || undefined}
+                aria-describedby={readOnly ? READ_ONLY_NOTE_ID : undefined}
+                onClick={() => !readOnly && ctx.onStatus(m.id, b.status)}
+                className={cn(STATUS_BTN, on && b.on, readOnly && "opacity-60", readOnly && !on && "hover:bg-white active:bg-white")}
               >
                 <span aria-hidden={on || undefined} className={cn("[grid-area:1/1]", on && "invisible")}>{t(b.text)}</span>
                 <span aria-hidden={!on || undefined} className={cn("[grid-area:1/1]", !on && "invisible")}>{t(b.done)}</span>

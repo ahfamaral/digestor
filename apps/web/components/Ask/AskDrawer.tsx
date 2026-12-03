@@ -6,6 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { t } from "@/lib/i18n";
 import { isTyping, opensAsk } from "@/lib/review";
 import { useDesktop } from "@/lib/useDesktop";
+import { useReadOnly } from "@/components/ReadOnly";
 import { AskThread } from "./AskThread";
 
 export interface AskDrawerProps {
@@ -31,8 +32,13 @@ export const askTakesFocus = (autoOpened: boolean): boolean => !autoOpened;
 /**
  * The Ask drawer: `/` (or the Ask button) opens a side panel where the journalist questions this video. The
  * conversation itself is `AskThread`; this is its frame (trigger, `/`, dialog, title, room beside the page).
+ * Not there at all on a read-only screen (someone else's demo, or an account not approved): no button, no `/`.
  */
-export function AskDrawer({ sessionId, language, hasVideo, videoRemoved, examples, open, onOpenChange, autoOpened = false }: AskDrawerProps) {
+export function AskDrawer(props: AskDrawerProps) {
+  return useReadOnly().readOnly ? null : <AskDrawerFrame {...props} />;
+}
+
+function AskDrawerFrame({ sessionId, language, hasVideo, videoRemoved, examples, open, onOpenChange, autoOpened = false }: AskDrawerProps) {
   const desktop = useDesktop();
   const triggerRef = useRef<HTMLButtonElement>(null);
   /** The question box: focused when the drawer opens (the example buttons above it would take focus otherwise). */

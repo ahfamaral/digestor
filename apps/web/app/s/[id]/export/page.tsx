@@ -2,10 +2,12 @@ import type { Metadata } from "next";
 import { sessionTabTitle } from "@/lib/sessionTabTitle";
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
+import { connection } from "next/server";
 import { PROFILES, exportChecklist, speakersInRange } from "@digestor/core";
 import { getMoment, getTranscript, listClips, listSelections, listTracks } from "@digestor/core/server";
 import { AppBar } from "@/components/AppBar";
 import { ExportList, type ExportClipData } from "@/components/ExportList";
+import { ReadOnlyProvider } from "@/components/ReadOnly";
 import { exportRows } from "@/lib/exportRows";
 import { approvalDismissed } from "@/lib/prepareData";
 import { isUuid } from "@/lib/ids";
@@ -35,8 +37,10 @@ export default function ExportPage({ params }: PageProps<"/s/[id]/export">) {
 async function ExportScreen({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   if (!isUuid(id)) notFound();
+  // Request time: the signed-in user is read with the clock (session expiry), which a prerender may not use.
+  await connection();
   const { db } = getServer();
-  const { session } = await loadSessionForPage(id);
+  const { session, readOnly } = await loadSessionForPage(id);
 
   const profile = asProfile(session.profile);
   const clips = await listClips(db, session.ownerId, id);
@@ -70,13 +74,15 @@ async function ExportScreen({ params }: { params: Promise<{ id: string }> }) {
   );
 
   return (
-    <ExportList
-      session={{ id: session.id, title: session.title, language: session.language, videoRemoved: session.videoDeletedAt !== null, sensitive, hasVideo: session.hasVideo }}
-      names={names}
-      whoRows={whosWhoRows(names, words)}
-      unconfirmed={unconfirmed}
-      profile={profile}
-      clips={data}
-    />
+    <ReadOnlyProvider value={readOnly}>
+      <ExportList
+        session={{ id: session.id, title: session.title, language: session.language, videoRemoved: session.videoDeletedAt !== null, sensitive, hasVideo: session.hasVideo }}
+        names={names}
+        whoRows={whosWhoRows(names, words)}
+        unconfirmed={unconfirmed}
+        profile={profile}
+        clips={data}
+      />
+    </ReadOnlyProvider>
   );
 }

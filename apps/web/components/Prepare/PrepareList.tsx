@@ -38,6 +38,7 @@ import { SubtitlesPanel } from "./SubtitlesPanel";
 import { TrimStrip } from "./TrimStrip";
 import { Busy } from "@/components/ui/spinner";
 import { HasVideoProvider } from "@/components/HasVideo";
+import { ReadOnlyBanner, useReadOnly } from "@/components/ReadOnly";
 import { Waveform } from "@/components/Waveform";
 
 /** One clip as the server page sends it. */
@@ -158,7 +159,10 @@ export function PrepareList({ session, defaultCredit, names, whoRows, clips }: P
   const [retrying, setRetrying] = useState<Record<string, boolean>>({});
   const retryTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const lang = session.language ?? undefined;
-  const dock = useAskDock(session.id, Boolean(session.goal));
+  // Read only (someone else's demo, or an account not approved): every clip is frozen as after R30 (and its
+  // acknowledgements too), no Ask, no merge, no "For all clips", and the footer says why.
+  const { readOnly, note: readOnlyNote } = useReadOnly();
+  const dock = useAskDock(session.id, Boolean(session.goal) && !readOnly);
   // While Ask is docked (28 rem of the width) the clip index stacks above the cards so every control keeps its room.
   const docked = dock.open && dock.desktop;
 
@@ -227,7 +231,7 @@ export function PrepareList({ session, defaultCredit, names, whoRows, clips }: P
 
   /** The two clip ids the open merge dialog is about (never an index: the list can change under it). */
   const [mergeIds, setMergeIds] = useState<[string, string] | null>(null);
-  const pairs = session.videoRemoved ? new Map<number, number>() : mergePairs(items.map((i) => i.clip));
+  const pairs = session.videoRemoved || readOnly ? new Map<number, number>() : mergePairs(items.map((i) => i.clip));
   const mergeAt = mergeIds ? items.findIndex((i) => i.clip.id === mergeIds[0]) : -1;
   const mergeA = mergeAt >= 0 ? items[mergeAt] : undefined;
   const mergeB = mergeIds ? items.find((i) => i.clip.id === mergeIds[1]) : undefined;
@@ -296,7 +300,7 @@ export function PrepareList({ session, defaultCredit, names, whoRows, clips }: P
   // The credit line starts from the YouTube channel: save it once for clips that have none yet.
   const creditApplied = useRef(false);
   useEffect(() => {
-    if (creditApplied.current || defaultCredit === "" || session.videoRemoved) return;
+    if (creditApplied.current || defaultCredit === "" || session.videoRemoved || readOnly) return;
     creditApplied.current = true;
     for (const i of clips) {
       if (i.clip.credit !== null || i.clip.noCreditNeeded) continue;
@@ -452,6 +456,8 @@ export function PrepareList({ session, defaultCredit, names, whoRows, clips }: P
           </p>
         </header>
 
+        <ReadOnlyBanner />
+
         {session.videoRemoved && (
           <p id="video-removed" role="status" className={`${NOTICE} border-border bg-stone-100 text-stone-800`}>
             {t("preview.videoRemoved")}
@@ -469,7 +475,7 @@ export function PrepareList({ session, defaultCredit, names, whoRows, clips }: P
           videoRemoved={session.videoRemoved}
         />
 
-        {items.length > 1 && !session.videoRemoved && (
+        {items.length > 1 && !session.videoRemoved && !readOnly && (
           <ForAllClips
             clips={items.map((i) => ({
               id: i.clip.id,
@@ -585,6 +591,7 @@ export function PrepareList({ session, defaultCredit, names, whoRows, clips }: P
 
         <footer className="sticky bottom-0 z-10 -mx-4 mt-4 border-t border-border bg-background/95 px-4 py-3 backdrop-blur sm:-mx-6 sm:px-6">
           <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
+            {readOnly && <span className="mr-auto text-sm text-muted-foreground">{readOnlyNote}</span>}
             <span className="text-sm font-medium text-muted-foreground">{t("prepare.readyCount", { n: readyCount, total: items.length })}</span>
             {readyCount === 0 ? (
               <button
@@ -640,8 +647,9 @@ function ClipCard({
   n, item, clipState, inside, open, onToggle, session, defaultCredit, names, creditDiffers, formatDiffers, timedOut, busy, error, status, checklist, onChange, onUndo, onCheckAgain, onTrack, onTrackRemoved,
 }: ClipCardProps) {
   const { clip, title } = item;
-  // R30: once the video is removed the clip is frozen; only the acknowledgements can change.
-  const frozen = session.videoRemoved;
+  // R30: once the video is removed the clip is frozen; only the acknowledgements can change. Read only: nothing changes.
+  const readOnly = useReadOnly().readOnly;
+  const frozen = session.videoRemoved || readOnly;
   const { checks, originalCut } = checksForClip(clip, item.momentRange ? { ...item.momentRange, checks: item.checks } : null);
   const lang = session.language ?? undefined;
   const [cropDraft, setCropDraft] = useState<number | null>(null);
@@ -795,9 +803,9 @@ function ClipCard({
                 timedOut={timedOut}
                 warningsAck={clip.warningsAck}
                 midSentence={clip.midSentence}
-                busy={busy}
-                frozen={frozen}
-                checkingAgain={busy}
+                busy={busy || readOnly}
+                frozen={session.videoRemoved}
+                checkingAgain={busy || readOnly}
                 onAck={(ack) => void onChange({ warningsAck: ack })}
                 onExtend={() => void onChange({ extend: "next" }, { refresh: true, announce: true })}
                 onCheckAgain={onCheckAgain}
@@ -836,7 +844,7 @@ function ClipCard({
                 onLook={(look) => onChange({ subtitleStyle: look.style, subtitlePosition: look.position, subtitleHighlight: look.highlight })}
                 originalLanguage={session.language}
                 tracks={item.tracks}
-                frozen={frozen}
+                frozen={session.videoRemoved}
                 onTrack={onTrack}
                 onTrackRemoved={onTrackRemoved}
               />
@@ -845,7 +853,7 @@ function ClipCard({
                 items={checklist}
                 protectedAck={clip.protectedAck}
                 noSubtitles={noSubtitlesInVideo(item.tracks)}
-                busy={busy}
+                busy={busy || readOnly}
                 onProtected={(v) => void onChange({ protectedAck: v })}
               />
             </div>

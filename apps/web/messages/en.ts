@@ -454,6 +454,13 @@ export const en = {
     admin: "Admin",
     waiting: "{n} waiting",
   },
+  /** Briefing, Prepare and Export when the viewer can't change the session: someone else's demo, or their own account not approved. */
+  readOnly: {
+    demo: "This is a demo video. You can look around but not change it.",
+    pending: "Available once your account is approved.",
+    paused: "Your account is paused.",
+    noDownloads: "Only the video's owner can download its clips.",
+  },
   admin: {
     title: "Admin",
     waitingTitle: "Waiting for approval",

@@ -19,6 +19,7 @@ import { cn } from "@/lib/utils";
 import { Busy } from "@/components/ui/spinner";
 import { DownloadAllDialog } from "@/components/Export/DownloadAllDialog";
 import { HasVideoProvider } from "@/components/HasVideo";
+import { ReadOnlyBanner, useReadOnly } from "@/components/ReadOnly";
 
 export const EXPORT_POLL_MS = 3000;
 
@@ -65,6 +66,10 @@ export function ExportList({ session, names, whoRows, unconfirmed, profile, clip
   const ready = clips.filter((c) => readyIds.includes(c.id));
   const polling = inFlight(clips.map((c) => c.row));
   const missing = toMake(ready.map((c) => c.row));
+  // Read only: no "Make the videos" (the footer says why); a demo's viewer also gets no files, no zip and no Watch
+  // (clip files are the owner's), while an owner whose account isn't approved keeps their own downloads.
+  const { readOnly, reason, note: readOnlyNote } = useReadOnly();
+  const files = reason !== "demo";
 
   // Refresh the server data every 3 s while anything is queued or rendering; stops itself when nothing is in flight.
   useEffect(() => {
@@ -116,8 +121,10 @@ export function ExportList({ session, names, whoRows, unconfirmed, profile, clip
               {t("exportScreen.title")} · {clips.length === 1 ? t("exportScreen.clipsOne") : t("exportScreen.clipsMany", { n: clips.length })}
             </p>
           </div>
-          <DownloadAllDialog sessionId={session.id} clips={clips} language={lang} />
+          {files && <DownloadAllDialog sessionId={session.id} clips={clips} language={lang} />}
         </header>
+
+        <ReadOnlyBanner />
 
         <UnconfirmedBanner
           sessionId={session.id}
@@ -161,7 +168,7 @@ export function ExportList({ session, names, whoRows, unconfirmed, profile, clip
         ) : (
           <ol className="grid gap-3">
             {sortByOrder(clips.map((clip, i) => ({ clip, n: i + 1, id: clip.id })), order).map(({ clip, n }) => (
-              <ClipRow key={clip.id} n={n} clip={clip} sessionId={session.id} lang={lang} names={names} sensitive={session.sensitive} watching={watching} setWatching={setWatching} />
+              <ClipRow key={clip.id} n={n} clip={clip} sessionId={session.id} lang={lang} names={names} sensitive={session.sensitive} files={files} watching={watching} setWatching={setWatching} />
             ))}
           </ol>
         )}
@@ -171,7 +178,8 @@ export function ExportList({ session, names, whoRows, unconfirmed, profile, clip
         <footer className="sticky bottom-0 z-10 -mx-4 mt-4 border-t border-border bg-background/95 px-4 py-3 backdrop-blur sm:-mx-6 sm:px-6">
           <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
             {/* A disabled button says why. */}
-            {!session.videoRemoved && ready.length === 0 && clips.length > 0 && (
+            {readOnly && <span className="mr-auto text-sm text-muted-foreground">{readOnlyNote}</span>}
+            {!readOnly && !session.videoRemoved && ready.length === 0 && clips.length > 0 && (
               <span id="none-ready" className="text-sm text-muted-foreground">{t("exportScreen.noneReady")}</span>
             )}
             <span className="text-sm font-medium text-muted-foreground">{missing === 0
@@ -179,6 +187,7 @@ export function ExportList({ session, names, whoRows, unconfirmed, profile, clip
                 : missing === 1
                   ? t("exportScreen.readyCountToMakeOne", { n: ready.length, total: clips.length })
                   : t("exportScreen.readyCountToMake", { n: ready.length, total: clips.length, m: missing })}</span>
+            {!readOnly && (
             <button
               type="button"
               onClick={() => void start()}
@@ -188,6 +197,7 @@ export function ExportList({ session, names, whoRows, unconfirmed, profile, clip
             >
               <Busy busy={busy}>{busy ? t("exportScreen.exporting") : t("exportScreen.makeVideos")}</Busy>
             </button>
+            )}
           </div>
         </footer>
       </main>
@@ -196,7 +206,7 @@ export function ExportList({ session, names, whoRows, unconfirmed, profile, clip
 }
 
 function ClipRow({
-  n, clip, sessionId, lang, names, sensitive, watching, setWatching,
+  n, clip, sessionId, lang, names, sensitive, files, watching, setWatching,
 }: {
   n: number;
   clip: ExportClipData;
@@ -204,6 +214,8 @@ function ClipRow({
   lang: string | undefined;
   names: NamesData;
   sensitive: boolean;
+  /** Downloads and Watch are offered (not to a demo's viewer: the files are the owner's). */
+  files: boolean;
   watching: string | null;
   setWatching: (key: string | null) => void;
 }) {
@@ -274,7 +286,9 @@ function ClipRow({
 
       <div className="mt-3 border-t border-border pt-3">
         <h3 className="mb-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase">{t("exportScreen.downloads")}</h3>
-        {row.mp4 === null && row.languages.length === 0 ? (
+        {!files ? (
+          <p className="text-[13px] text-muted-foreground">{t("readOnly.noDownloads")}</p>
+        ) : row.mp4 === null && row.languages.length === 0 ? (
           <p className="text-[13px] text-muted-foreground">{t("exportScreen.noDownloads")}</p>
         ) : (
           <ul className="grid gap-2">

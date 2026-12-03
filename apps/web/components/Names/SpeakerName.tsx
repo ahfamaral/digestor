@@ -4,6 +4,7 @@ import { personAt, type Range } from "@digestor/core";
 import { voiceConfirmBody, evidenceLine, badgeText, voiceLabel, type NamesData } from "@/lib/names";
 import { cn } from "@/lib/utils";
 import { t } from "@/lib/i18n";
+import { useReadOnly } from "@/components/ReadOnly";
 import { NamePopover } from "./NamePopover";
 
 const BADGE_TONE: Record<string, string> = {
@@ -25,7 +26,8 @@ export function SpeakerSep() {
 
 /**
  * A voice's name with its source badge, and a dotted underline while the name is only proposed. "Speaker C" when
- * there is no name to show. Clicking it opens the name popover; hovering or focusing the badge gives the evidence.
+ * there is no name to show. Clicking it opens the name popover (plain text when read only); hovering or focusing the badge
+ * gives the evidence.
  */
 export function SpeakerName({
   speakerId,
@@ -58,8 +60,15 @@ export function SpeakerName({
   const accessible = label.badge
     ? t("names.nameOf", { label: label.text, badge: badgeText(label.badge) })
     : t("names.popoverTitle", { label: label.text });
+  // Read only (a demo, or an account not approved): the name as text, never the name editor.
+  const readOnly = useReadOnly().readOnly;
   return (
     <span className={cn("inline-flex items-center gap-1", className)}>
+      {readOnly ? (
+        <span lang={label.badge ? language : undefined} dir="auto" className={cn("font-medium", label.proposed && "underline decoration-dotted underline-offset-2")}>
+          {label.text}
+        </span>
+      ) : (
       <NamePopover
         sessionId={sessionId}
         speakerId={speakerId}
@@ -85,6 +94,7 @@ export function SpeakerName({
           </button>
         }
       />
+      )}
       {label.badge && (
         <span
           tabIndex={0}

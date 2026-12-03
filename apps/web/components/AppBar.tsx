@@ -26,7 +26,7 @@ export function AppBar({ current, session, facts = { hasClips: false, allReadyRe
   const place = area ?? (signedOut ? undefined : "sessions");
   const text = labels ?? { sessions: t("appBar.sessions"), monitor: t("appBar.monitor"), skip: t("appBar.skip") };
   return (
-    <header lang={labels?.lang} className="relative flex items-center justify-between gap-4 border-b border-border bg-white px-4 py-3">
+    <header lang={labels?.lang} className="relative flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-border bg-white px-4 py-3">
       <div className="flex items-center gap-4">
         {skipTo && (
           <a
@@ -76,7 +76,8 @@ export function AppBar({ current, session, facts = { hasClips: false, allReadyRe
         </nav>
       )}
       {current && (
-        <p className="text-xs font-medium text-step-upcoming sm:hidden">
+        // On a phone the step line takes its own row under the links and Account, so the bar never overflows.
+        <p className="order-last basis-full text-xs font-medium text-step-upcoming sm:hidden">
           {t("appBar.stepOf", { n: at + 1, total: STEPS.length, name: t(`appBar.step.${current}`) })}
         </p>
       )}

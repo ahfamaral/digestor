@@ -3,10 +3,12 @@ import { sessionTabTitle } from "@/lib/sessionTabTitle";
 import { Suspense } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { connection } from "next/server";
 import { PROFILES, cutsMidSentence, findBoundaries } from "@digestor/core";
 import { clipsMadeByAsk, getMoment, getTranscript, listClipEvents, listClips, listSelections, listTracks } from "@digestor/core/server";
 import { AppBar } from "@/components/AppBar";
 import { PrepareList, type PrepareClipData } from "@/components/Prepare/PrepareList";
+import { ReadOnlyProvider } from "@/components/ReadOnly";
 import { isUuid } from "@/lib/ids";
 import { approvalDismissed, undoStep, defaultCredit, toClipView, toTrackView } from "@/lib/prepareData";
 import { asProfile } from "@/lib/preview";
@@ -36,8 +38,10 @@ export default function PreparePage({ params }: PageProps<"/s/[id]/prepare">) {
 async function PrepareScreen({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   if (!isUuid(id)) notFound();
+  // Request time: the signed-in user is read with the clock (session expiry), which a prerender may not use.
+  await connection();
   const { db } = getServer();
-  const { session } = await loadSessionForPage(id);
+  const { session, readOnly } = await loadSessionForPage(id);
 
   if (session.stage !== "ready") {
     return (
@@ -97,21 +101,23 @@ async function PrepareScreen({ params }: { params: Promise<{ id: string }> }) {
   );
 
   return (
-    <PrepareList
-      session={{
-        id: session.id,
-        title: session.title,
-        language: session.language,
-        durationMs,
-        hasVideo: session.hasVideo,
-        videoRemoved: session.videoDeletedAt !== null,
-        profile: asProfile(session.profile),
-        goal: session.goal,
-      }}
-      defaultCredit={defaultCredit(session)}
-      names={names}
-      whoRows={whosWhoRows(names, transcript?.words ?? [])}
-      clips={data}
-    />
+    <ReadOnlyProvider value={readOnly}>
+      <PrepareList
+        session={{
+          id: session.id,
+          title: session.title,
+          language: session.language,
+          durationMs,
+          hasVideo: session.hasVideo,
+          videoRemoved: session.videoDeletedAt !== null,
+          profile: asProfile(session.profile),
+          goal: readOnly.reason === "demo" ? null : session.goal,
+        }}
+        defaultCredit={defaultCredit(session)}
+        names={names}
+        whoRows={whosWhoRows(names, transcript?.words ?? [])}
+        clips={data}
+      />
+    </ReadOnlyProvider>
   );
 }

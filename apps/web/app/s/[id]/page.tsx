@@ -5,6 +5,7 @@ import { Suspense } from "react";
 import { isProxyReady } from "@digestor/core";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { connection } from "next/server";
 import { getContextCard, getSessionRecord, getTranscript, type Session } from "@digestor/core/server";
 import { AppBar, type Step } from "@/components/AppBar";
 import { ContextCheck } from "@/components/ContextCheck";
@@ -19,6 +20,8 @@ import { whosWhoRows } from "@/lib/names";
 import { getServer } from "@/lib/server";
 import { loadSessionForPage } from "@/lib/pageSession";
 import type { Access } from "@/lib/access";
+import type { ReadOnlyState } from "@/lib/readOnly";
+import { ReadOnlyProvider } from "@/components/ReadOnly";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { pastContext } from "@/lib/stepLinks";
@@ -41,10 +44,12 @@ export default function SessionPage({ params }: PageProps<"/s/[id]">) {
 async function SessionScreen({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   if (!isUuid(id)) notFound();
-  const { session, access } = await loadSessionForPage(id);
+  // Request time: the signed-in user is read with the clock (session expiry), which a prerender may not use.
+  await connection();
+  const { session, access, readOnly } = await loadSessionForPage(id);
 
   const stage = session.stage;
-  if (stage === "ready") return <BriefingScreen session={session} access={access} />;
+  if (stage === "ready") return <BriefingScreen session={session} access={access} readOnly={readOnly} />;
   let current: Step = "Processing";
   let body: React.ReactNode;
   if (stage === "awaiting_context") {
@@ -93,14 +98,16 @@ async function SessionScreen({ params }: { params: Promise<{ id: string }> }) {
 }
 
 /** The Briefing page: the current analysis with its summary on top and the moment tree underneath. */
-async function BriefingScreen({ session, access }: { session: Session; access: Access }) {
+async function BriefingScreen({ session, access, readOnly }: { session: Session; access: Access; readOnly: ReadOnlyState }) {
   const props = await loadBriefingPage(getServer().db, session, access);
   return (
     <>
       <AppBar current="Briefing" session={{ id: session.id, ready: true }} />
       <main id="content" tabIndex={-1} className={props ? "outline-none mx-auto w-full max-w-5xl flex-1 px-4 pt-6 sm:px-6" : "outline-none mx-auto w-full max-w-5xl flex-1 px-4 py-6 sm:px-6"}>
         {props ? (
-          <Briefing key={props.analysis.id} {...props} />
+          <ReadOnlyProvider value={readOnly}>
+            <Briefing key={props.analysis.id} {...props} />
+          </ReadOnlyProvider>
         ) : (
           <>
             <h1 className="mb-4 truncate text-xl font-bold tracking-tight">{session.title}</h1>

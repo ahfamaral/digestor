@@ -10,6 +10,7 @@ import { showDraftBanner } from "@/lib/askDock";
 import { ContextBanner } from "@/components/ContextBanner";
 import { previewTargets } from "@/components/ReportProblem";
 import { WhosWhoDrawer } from "@/components/Names/WhosWho";
+import { ReadOnlyBanner, useReadOnly } from "@/components/ReadOnly";
 import { WARNING_BOX, WarningIcon } from "@/components/WarningNote";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { Button } from "@/components/ui/button";
@@ -91,7 +92,10 @@ export function Briefing(props: BriefingProps) {
   const statuses = useMemo(() => displayStatuses(selections, overlay), [selections, overlay]);
   const [playing, setPlaying] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const dock = useAskDock(session.id, Boolean(session.goal));
+  // Read only (someone else's demo, or an account not approved): no Ask, no Find more, no re-analysis, no name editing,
+  // Approve / Skip blocked and the footer says why instead of "Prepare clips".
+  const { readOnly, note: readOnlyNote } = useReadOnly();
+  const dock = useAskDock(session.id, Boolean(session.goal) && !readOnly);
   const [announcement, setAnnouncement] = useState("");
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [reanalyzeOpen, setReanalyzeOpen] = useState(false);
@@ -266,7 +270,11 @@ export function Briefing(props: BriefingProps) {
   };
   const meta = [
     session.durationMs > 0 ? formatTimestamp(session.durationMs) : null,
-    props.speakers > 0 ? (
+    props.speakers > 0 && readOnly ? (
+      <span key="who">
+        {speakersText} · {namedText}
+      </span>
+    ) : props.speakers > 0 ? (
       <button
         key="who"
         ref={metaWhoRef}
@@ -290,9 +298,11 @@ export function Briefing(props: BriefingProps) {
             {session.title}
           </h1>
           <div className="flex items-center gap-2">
-            <Button ref={whoRef} variant="outline" size="sm" onClick={() => openWho("button")}>
-              {t("names.whoOpen")}
-            </Button>
+            {!readOnly && (
+              <Button ref={whoRef} variant="outline" size="sm" onClick={() => openWho("button")}>
+                {t("names.whoOpen")}
+              </Button>
+            )}
             <AskDrawer open={dock.open} onOpenChange={dock.setOpen} autoOpened={dock.autoOpened} sessionId={session.id} language={session.language} hasVideo={session.hasVideo} videoRemoved={session.videoRemoved} examples={props.askExamples} />
           </div>
         </div>
@@ -330,7 +340,9 @@ export function Briefing(props: BriefingProps) {
         </div>
       </header>
 
-      {showDraftBanner({ desktop: dock.desktop, hasGoal: Boolean(session.goal), askStarted: props.askStarted, remembered: dock.remembered, open: dock.open, ready: dock.ready }) && (
+      <ReadOnlyBanner />
+
+      {!readOnly && showDraftBanner({ desktop: dock.desktop, hasGoal: Boolean(session.goal), askStarted: props.askStarted, remembered: dock.remembered, open: dock.open, ready: dock.ready }) && (
         <AskDraftBanner onOpen={() => dock.setOpen(true)} />
       )}
 
@@ -344,7 +356,7 @@ export function Briefing(props: BriefingProps) {
           {t("preview.rerunFailed")}
         </p>
       )}
-      {props.namesChanged && (
+      {props.namesChanged && !readOnly && (
         <p role="status" className={`${NOTICE} border-border bg-white text-foreground`}>
           {t("names.changedNotice")}{" "}
           <button type="button" onClick={() => setReanalyzeOpen(true)} className="font-medium underline underline-offset-2 outline-none hover:text-foreground hover:decoration-2 focus-visible:ring-2 focus-visible:ring-brand">
@@ -388,15 +400,17 @@ export function Briefing(props: BriefingProps) {
         actions={
           <>
             <DocActions title={session.title} durationMs={session.durationMs} language={session.language} briefing={props.briefing} topics={topics} moments={official} tr={tr} />
-            <SomethingOff
-              sessionId={session.id}
-              durationMs={session.durationMs}
-              profile={analysis.profile}
-              targets={targets}
-              reanalyzeOpen={reanalyzeOpen}
-              onReanalyzeOpenChange={setReanalyzeOpen}
-              onStarted={() => router.refresh()}
-            />
+            {!readOnly && (
+              <SomethingOff
+                sessionId={session.id}
+                durationMs={session.durationMs}
+                profile={analysis.profile}
+                targets={targets}
+                reanalyzeOpen={reanalyzeOpen}
+                onReanalyzeOpenChange={setReanalyzeOpen}
+                onStarted={() => router.refresh()}
+              />
+            )}
           </>
         }
       />
@@ -411,7 +425,7 @@ export function Briefing(props: BriefingProps) {
           types={props.types}
           levelCounts={levelCounts}
           shown={shown}
-          findMore={fm.offer ? { label: fm.label, busy: fm.busy, onClick: fm.start, error: fm.error, summary: fm.summary } : null}
+          findMore={fm.offer && !readOnly ? { label: fm.label, busy: fm.busy, onClick: fm.start, error: fm.error, summary: fm.summary } : null}
         />
       )}
 
@@ -433,7 +447,7 @@ export function Briefing(props: BriefingProps) {
         {outside.length > 0 && <TopicCard section={null} translated={null} trLang={undefined} views={outside} ctx={ctx} emptyNote={false} open={isTopicOpen("outside")} onOpenChange={(o) => setTopicOpen("outside", o)} />}
       </div>
 
-      {fm.offer && fm.fewAtLevel(views) && (
+      {fm.offer && !readOnly && fm.fewAtLevel(views) && (
         <div className="mt-3 flex justify-center">
           <button
             type="button"
@@ -458,7 +472,7 @@ export function Briefing(props: BriefingProps) {
             </button>
           )}
           {approved.length === 0 ? (
-            <span className="text-sm text-muted-foreground">{t("briefing.approveFirstHint")}</span>
+            !readOnly && <span className="text-sm text-muted-foreground">{t("briefing.approveFirstHint")}</span>
           ) : (
             <span className="text-sm font-medium text-muted-foreground">
               {approved.length === 1 ? t("briefing.approvedOne") : t("briefing.approvedMany", { n: approved.length })}
@@ -474,6 +488,9 @@ export function Briefing(props: BriefingProps) {
               {t("briefing.showHidden")}
             </button>
           )}
+          {readOnly ? (
+            <span className="text-sm text-muted-foreground">{readOnlyNote}</span>
+          ) : (
           <span title={approved.length === 0 ? t("briefing.confirmEmpty") : undefined}>
             <button
               type="button"
@@ -485,6 +502,7 @@ export function Briefing(props: BriefingProps) {
               {t("briefing.confirm")}
             </button>
           </span>
+          )}
         </div>
       </footer>
 

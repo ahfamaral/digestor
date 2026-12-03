@@ -173,7 +173,8 @@ export async function listSessionSummaries(db: Db, ownerId: string, limit = 200)
 
 /** The sessions the admin made public (demos) that belong to other users, same shape; clip counts are the session owner's. */
 export async function listPublicSessionSummaries(db: Db, excludeOwnerId: string, limit = 200): Promise<SessionSummary[]> {
-  return summaries(db, and(eq(sessions.isPublic, true), ne(sessions.ownerId, excludeOwnerId))!, sql`true`, limit);
+  // Only ready ones: processing and the context check are the owner's screens (a viewer gets a 404 there).
+  return summaries(db, and(eq(sessions.isPublic, true), eq(sessions.stage, "ready"), ne(sessions.ownerId, excludeOwnerId))!, sql`true`, limit);
 }
 
 async function summaries(db: Db, where: SQL, clipScope: SQL, limit: number): Promise<SessionSummary[]> {

@@ -3,12 +3,14 @@
 import { useRef, useState } from "react";
 import { WarningIcon, WARNING_BOX } from "@/components/WarningNote";
 import { WhosWhoDrawer } from "@/components/Names/WhosWho";
+import { useReadOnly } from "@/components/ReadOnly";
 import { unconfirmedBannerText, type NamesData, type WhosWhoRow } from "@/lib/names";
 import { t } from "@/lib/i18n";
 
 /**
  * One banner for the whole session on Prepare and Export: how many voices are still unconfirmed and how many clips they
  * block, with "Confirm names" opening Who's who. The page refreshes after each answer, so the banner follows by itself.
+ * Read only: the count without the button (names can't be confirmed there).
  */
 export function UnconfirmedBanner({
   sessionId,
@@ -31,12 +33,14 @@ export function UnconfirmedBanner({
 }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
+  const readOnly = useReadOnly().readOnly;
   return (
     <>
       {unconfirmed.voices > 0 && (
         <div role="status" className={`mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border px-3 py-2 text-sm ${WARNING_BOX}`}>
           <WarningIcon className="shrink-0" />
           <span className="min-w-0 flex-1">{unconfirmedBannerText(unconfirmed)}</span>
+          {!readOnly && (
           <button
             ref={button}
             type="button"
@@ -45,6 +49,7 @@ export function UnconfirmedBanner({
           >
             {t("prepare.confirmNames")}
           </button>
+          )}
         </div>
       )}
       <WhosWhoDrawer

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { LANGUAGES, briefingToMarkdown, type BriefingContent, type MomentWithHighlights, type Topic } from "@digestor/core";
 import { Dropdown } from "@/components/Dropdown";
 import { Spinner } from "@/components/ui/spinner";
+import { useReadOnly } from "@/components/ReadOnly";
 import type { BriefingTranslation } from "@/lib/useBriefingTranslation";
 import { readInCostText } from "@/lib/cost";
 import { cn } from "@/lib/utils";
@@ -19,7 +20,8 @@ function fileName(title: string, language: string | null): string {
 
 /**
  * The briefing document's actions: copy it as text, export it as .md, share the page link, and read it in another
- * language (with its translating / failed / machine-translation notes).
+ * language (with its translating / failed / machine-translation notes). "Read in" is a paid translation: not offered
+ * on a read-only screen.
  */
 export function DocActions({
   title,
@@ -39,6 +41,7 @@ export function DocActions({
   moments: MomentWithHighlights[];
   tr: BriefingTranslation;
 }) {
+  const readOnly = useReadOnly().readOnly;
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   useEffect(() => {
     if (!notice?.ok) return;
@@ -81,6 +84,8 @@ export function DocActions({
         <button type="button" className={ACT} title={t("preview.shareNote")} onClick={() => void copy(window.location.href, t("preview.linkCopied"))}>
           {t("preview.shareLink")}
         </button>
+        {!readOnly && (
+        <>
         <label className="flex items-center gap-1 text-xs text-muted-foreground">
           {t("preview.readIn")}
           <Dropdown
@@ -99,6 +104,8 @@ export function DocActions({
         <span id="read-in-cost" className="text-xs text-muted-foreground">
           {readInCostText()}
         </span>
+        </>
+        )}
       </div>
       <div aria-live="polite" className="min-h-0">
         {notice && (

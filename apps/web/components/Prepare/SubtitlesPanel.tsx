@@ -13,6 +13,7 @@ import { Dropdown } from "@/components/Dropdown";
 import { Busy, Spinner } from "@/components/ui/spinner";
 import { SubtitleStyleDialog } from "./SubtitleStyleDialog";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { useReadOnly } from "@/components/ReadOnly";
 import type { SubtitleLook } from "@/lib/subtitlePreview";
 
 export interface SubtitlesPanelProps {
@@ -58,6 +59,10 @@ export function SubtitlesPanel({ sessionId, clipId, clip, hasVideo, thumbUrl, on
   /** The style dialog: opened by ticking "put in the video" (then Use also requests it) or by "Change look". */
   const [styling, setStyling] = useState<{ trackId: string; thenBurn: boolean } | null>(null);
   const chosen = options.some((o) => o.code === pick) ? pick : (options[0]?.code ?? "");
+  // Read only (a demo, or an account not approved): like a frozen clip (nothing changes, nothing is added), and a
+  // demo's viewer gets no subtitle files (only the owner downloads).
+  const { readOnly, reason } = useReadOnly();
+  const locked = frozen || readOnly;
 
   const label = (code: string) => {
     const name = LANGUAGES.find((l) => l.code === code)?.label ?? languageName(code);
@@ -155,7 +160,8 @@ export function SubtitlesPanel({ sessionId, clipId, clip, hasVideo, thumbUrl, on
             clipId={clipId}
             track={tr}
             label={label(tr.language)}
-            frozen={frozen}
+            frozen={locked}
+            files={reason !== "demo"}
             error={trackErrors[tr.id] ?? null}
             onReview={() => setEditing(tr.id)}
             onBurn={(want) => (want ? setStyling({ trackId: tr.id, thenBurn: true }) : void burn(tr, false))}
@@ -169,7 +175,7 @@ export function SubtitlesPanel({ sessionId, clipId, clip, hasVideo, thumbUrl, on
           />
         ))}
       </ul>
-      {options.length > 0 && !frozen && (
+      {options.length > 0 && !locked && (
         <div className="mt-2 flex flex-wrap items-end gap-2">
           <label className="grid min-w-0 gap-0.5 text-xs font-semibold text-muted-foreground">
             {t("prepare.addLanguage")}
@@ -285,13 +291,15 @@ function burnNote(track: TrackView): string | null {
 }
 
 function TrackRow({
-  sessionId, clipId, track, label, frozen, error, onReview, onBurn, onChangeLook, retrying, onRetry, onRebuild, unapproving, onUnapprove, onRemove,
+  sessionId, clipId, track, label, frozen, files, error, onReview, onBurn, onChangeLook, retrying, onRetry, onRebuild, unapproving, onUnapprove, onRemove,
 }: {
   sessionId: string;
   clipId: string;
   track: TrackView;
   label: string;
   frozen: boolean;
+  /** Offer the .srt / .vtt files (not to a demo's viewer). */
+  files: boolean;
   error: string | null;
   onReview: () => void;
   onBurn: (want: boolean) => void;
@@ -346,7 +354,7 @@ function TrackRow({
             <Busy busy={unapproving}>{t("prepare.undoApproval")}</Busy>
           </button>
         )}
-        {ready && (
+        {ready && files && (
           <span className="ml-auto flex items-center gap-1.5">
             {(["srt", "vtt"] as const).map((ext) => (
               <a

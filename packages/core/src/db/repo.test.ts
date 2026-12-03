@@ -100,13 +100,16 @@ describe("listSessionSummaries", () => {
     expect(list[0]).toMatchObject({ id: a.id, stage: "uploaded", videoRemoved: false, profile: null });
   });
 
-  it("lists only the given owner's sessions; public ones of others come from listPublicSessionSummaries", async () => {
+  it("lists only the given owner's sessions; ready public ones of others come from listPublicSessionSummaries", async () => {
     const mine = await createSession(db, { ownerId: "a", title: "Mine", source: "upload" });
     const theirs = await createSession(db, { ownerId: "b", title: "Theirs", source: "upload" });
     const demo = await createSession(db, { ownerId: "b", title: "Demo", source: "upload" });
     const myPublic = await createSession(db, { ownerId: "a", title: "My demo", source: "upload" });
-    await db.update(sessions).set({ isPublic: true }).where(eq(sessions.id, demo.id));
-    await db.update(sessions).set({ isPublic: true }).where(eq(sessions.id, myPublic.id));
+    const notReady = await createSession(db, { ownerId: "b", title: "Still processing", source: "upload" });
+    await db.update(sessions).set({ isPublic: true, stage: "ready" }).where(eq(sessions.id, demo.id));
+    await db.update(sessions).set({ isPublic: true, stage: "ready" }).where(eq(sessions.id, myPublic.id));
+    // A public session that isn't ready (processing, context check, failed) is not a demo yet: its screens are the owner's.
+    await db.update(sessions).set({ isPublic: true }).where(eq(sessions.id, notReady.id));
     expect((await listSessionSummaries(db, "a")).map((x) => x.id).sort()).toEqual([mine.id, myPublic.id].sort());
     expect((await listSessionSummaries(db, "a")).map((x) => x.id)).not.toContain(theirs.id);
     expect((await listPublicSessionSummaries(db, "a")).map((x) => x.id)).toEqual([demo.id]);

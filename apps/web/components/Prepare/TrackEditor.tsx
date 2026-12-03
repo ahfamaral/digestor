@@ -13,6 +13,7 @@ import {
   editLinesFrom, insertLineAfter, insertLineAt, lineProblemText, linesChanged, previewCues, timeField, toLineInputs, type EditLine,
 } from "@/lib/trackLines";
 import { MediaPlayer } from "@/components/MediaPlayer";
+import { useReadOnly } from "@/components/ReadOnly";
 import { cropPosition } from "./FormatPicker";
 import { SubtitleOverlay } from "./SubtitleOverlay";
 import { Waveform } from "@/components/Waveform";
@@ -68,7 +69,9 @@ export function TrackEditor({
   const lengthMs = clip.endMs - clip.startMs;
   const src = `/api/files/${sessionId}/proxy.mp4#t=${(clip.startMs / 1000).toFixed(1)},${(clip.endMs / 1000).toFixed(1)}`;
   const playerLabel = t("prepare.editorPlayerLabel", { language: languageLabel });
-  const editable = !videoRemoved;
+  // Read only (a demo, or an account not approved): the lines can be read and played from, not changed.
+  const { readOnly, note: readOnlyNote } = useReadOnly();
+  const editable = !videoRemoved && !readOnly;
 
   // Other players stop while this one is open; closing the dialog unmounts the player, which pauses it.
   useEffect(() => {
@@ -300,7 +303,11 @@ export function TrackEditor({
             </div>
           </div>
         )}
-        {videoRemoved && <p className="text-xs text-muted-foreground">{t("prepare.editorReadOnly")}</p>}
+        {videoRemoved ? (
+          <p className="text-xs text-muted-foreground">{t("prepare.editorReadOnly")}</p>
+        ) : readOnly ? (
+          <p className="text-xs text-muted-foreground">{readOnlyNote}</p>
+        ) : null}
         <div className="-mx-4 min-h-64 flex-1 overflow-y-auto border-y border-border px-4 py-2 sm:min-h-0">
           {columns === 2 && (
             <div aria-hidden className="mb-1 hidden grid-cols-2 gap-3 text-xs font-semibold text-muted-foreground sm:grid">
@@ -332,9 +339,9 @@ export function TrackEditor({
                   <div className="flex flex-wrap items-center gap-1">
                     <button
                       type="button"
-                      disabled={!editable}
+                      disabled={videoRemoved}
                       onClick={() => seek(i)}
-                      aria-label={editable ? t("prepare.playFrom", { time }) : undefined}
+                      aria-label={!videoRemoved ? t("prepare.playFrom", { time }) : undefined}
                       className="rounded-md px-0.5 text-left font-mono text-[11px] text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-brand enabled:cursor-pointer enabled:hover:bg-hover hover:text-foreground/60 enabled:active:bg-pressed/60"
                     >
                       {times}
@@ -413,7 +420,7 @@ export function TrackEditor({
                         rows={2}
                         value={line.text}
                         disabled={busy !== null}
-                        readOnly={videoRemoved}
+                        readOnly={!editable}
                         aria-invalid={empty || problem ? true : undefined}
                         aria-describedby={describedBy}
                         onChange={(e) => update(i, { text: e.target.value })}
