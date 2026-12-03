@@ -7,7 +7,7 @@ import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
 import { emptyCheckpoint } from "@langchain/langgraph";
 import { sql } from "drizzle-orm";
 import { OWNER_ID } from "@digestor/core";
-import { LocalStorage, addAskMessage, createDb, createSession, deleteSession, ensurePipelineRun, getPipelineRun, getSession, pipelineRuns, startAnalysisVersion, updateSession, type Db, type Stage } from "@digestor/core/server";
+import { LocalStorage, addAskMessage, createAuthSession, createDb, createUser, createSession, deleteSession, ensurePipelineRun, getPipelineRun, getSession, pipelineRuns, startAnalysisVersion, updateSession, type Db, type Stage } from "@digestor/core/server";
 import type { ChromaClient } from "chromadb";
 import { collectionName } from "./search/index.js";
 import { runDailyCleanup, runVideoRetention, videoRetentionDays, type DailyCleanupDeps } from "./cleanup.js";
@@ -29,8 +29,10 @@ describe("runDailyCleanup", () => {
     const releaseReadyAudio = vi.fn(async () => {
       throw new Error("db down");
     });
-    await expect(runDailyCleanup(deps, 14, { releaseReadyAudio, runVideoRetention })).rejects.toThrow(AggregateError);
+    const purge = vi.fn(async () => 0);
+    await expect(runDailyCleanup(deps, 14, { releaseReadyAudio, runVideoRetention, deleteExpiredAuthSessions: purge })).rejects.toThrow(AggregateError);
     expect(runVideoRetention).toHaveBeenCalledWith(deps, 14);
+    expect(purge).toHaveBeenCalledOnce();
     vi.restoreAllMocks();
   });
 
@@ -40,15 +42,32 @@ describe("runDailyCleanup", () => {
     const runVideoRetention = vi.fn(async () => {
       throw new Error("db down");
     });
-    await expect(runDailyCleanup(deps, 14, { releaseReadyAudio, runVideoRetention })).rejects.toThrow(AggregateError);
+    await expect(runDailyCleanup(deps, 14, { releaseReadyAudio, runVideoRetention, deleteExpiredAuthSessions: async () => 0 })).rejects.toThrow(AggregateError);
     expect(releaseReadyAudio).toHaveBeenCalledOnce();
     vi.restoreAllMocks();
   });
 
   it("answers both counts when both parts succeed", async () => {
     quiet();
-    const out = await runDailyCleanup(deps, 7, { releaseReadyAudio: async () => ({ released: 1 }), runVideoRetention: async () => ({ removed: 3 }) });
-    expect(out).toEqual({ released: 1, removed: 3 });
+    const out = await runDailyCleanup(deps, 7, {
+      releaseReadyAudio: async () => ({ released: 1 }),
+      runVideoRetention: async () => ({ removed: 3 }),
+      deleteExpiredAuthSessions: async () => 2,
+    });
+    expect(out).toEqual({ released: 1, removed: 3, signInsPurged: 2 });
+    vi.restoreAllMocks();
+  });
+
+  it("the other parts still run when purging expired sign-ins fails, then the failure is reported", async () => {
+    quiet();
+    const releaseReadyAudio = vi.fn(async () => ({ released: 0 }));
+    const runVideoRetention = vi.fn(async () => ({ removed: 0 }));
+    const deleteExpiredAuthSessions = vi.fn(async () => {
+      throw new Error("db down");
+    });
+    await expect(runDailyCleanup(deps, 14, { releaseReadyAudio, runVideoRetention, deleteExpiredAuthSessions })).rejects.toThrow(AggregateError);
+    expect(releaseReadyAudio).toHaveBeenCalledOnce();
+    expect(runVideoRetention).toHaveBeenCalledOnce();
     vi.restoreAllMocks();
   });
 });
@@ -231,6 +250,35 @@ d("runVideoRetention", () => {
     expect((await runVideoRetention(deps(), 14)).removed).toBe(0);
     expect(busy.at("original.mp4")).toBe(true);
     expect((await getSession(db, busy.id))?.videoDeletedAt).toBeNull();
+  });
+
+  it("a public demo session past retention keeps its video, run row and index; a private one beside it is removed", async () => {
+    const demo = await seed(30, "ready");
+    await updateSession(db, demo.id, { isPublic: true });
+    await runRow(demo.id);
+    const priv = await seed(30, "ready");
+    await runRow(priv.id);
+    expect((await runVideoRetention(deps(), 14)).removed).toBe(1);
+    expect(demo.at("original.mp4")).toBe(true);
+    expect(await hasRunRow(demo.id)).toBe(true);
+    expect((await getSession(db, demo.id))?.videoDeletedAt).toBeNull();
+    expect(priv.at("original.mp4")).toBe(false);
+    expect(await hasRunRow(priv.id)).toBe(false);
+    expect((await getSession(db, priv.id))?.videoDeletedAt).toBeInstanceOf(Date);
+  });
+
+  it("the daily clean-up purges expired sign-ins and keeps live ones", async () => {
+    const u = (await createUser(db, { email: `cleanup-${Math.random().toString(36).slice(2)}@x.com`, password: "pw" }))!;
+    await createAuthSession(db, u.id);
+    await createAuthSession(db, u.id);
+    const count = async () => Number((await db.execute<{ n: string }>(sql`select count(*) as n from auth_sessions where user_id = ${u.id}`)).rows[0]!.n);
+    await db.execute(sql`update auth_sessions set expires_at = now() - interval '1 second'
+      where token_hash = (select token_hash from auth_sessions where user_id = ${u.id} limit 1)`);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const out = await runDailyCleanup({ ...deps(), storage } as DailyCleanupDeps, 14);
+    log.mockRestore();
+    expect(out.signInsPurged).toBeGreaterThanOrEqual(1);
+    expect(await count()).toBe(1);
   });
 
   it("never touches a session that is still processing", async () => {

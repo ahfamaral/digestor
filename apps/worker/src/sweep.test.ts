@@ -3,7 +3,7 @@ import { sql } from "drizzle-orm";
 import { PgBoss } from "pg-boss";
 import { QUEUES } from "@digestor/core";
 import {
-  claimClipRender, createClip, createDb, createSession, createTrack, getAnalysisVersion, getClip, getSession, getTrack,
+  charge, claimClipRender, createClip, createDb, createUser, creditBalance, grantCredit, setUserStatus, createSession, createTrack, getAnalysisVersion, getClip, getSession, getTrack,
   addLibraryAskMessage, claimLibraryAskMessage, getLibraryAskMessage, claimFindMore, claimProxy, claimRecordFetch, requestProxy, getSessionRecord, linkRecord, createCustomPerson, getFindMore, getTranslation, requestFindMore, requestTranslation, setTrackBurnStatus, startAnalysisVersion, updateSession, type Db, type Stage,
 } from "@digestor/core/server";
 import { STUCK_MESSAGE, sweepStaleJobRows, sweepStaleSessions } from "./sweep.js";
@@ -31,8 +31,8 @@ d("sweepStaleSessions", () => {
     await close();
   });
 
-  async function seed(stage: Stage, ageMin: number) {
-    const s = await createSession(db, { ownerId: "owner", source: "upload", title: "sweep" });
+  async function seed(stage: Stage, ageMin: number, ownerId = "owner") {
+    const s = await createSession(db, { ownerId, source: "upload", title: "sweep" });
     await updateSession(db, s.id, { stage });
     // updateSession always stamps updated_at = now(), so age the row directly.
     await db.execute(sql`update sessions set updated_at = ${new Date(Date.now() - ageMin * MIN).toISOString()}::timestamptz where id = ${s.id}`);
@@ -97,6 +97,27 @@ d("sweepStaleSessions", () => {
     expect((await getAnalysisVersion(db, deadV))?.status).toBe("failed");
     expect((await getAnalysisVersion(db, aliveV))?.status).toBe("running");
     expect((await getAnalysisVersion(db, freshV))?.status).toBe("running");
+  });
+
+  it("a stuck session failed before transcription gets its reservation back; one failed later does not", async () => {
+    const user = async () => {
+      const u = (await createUser(db, { email: `sweep-${Math.random().toString(36).slice(2)}@x.com`, password: "pw" }))!;
+      await setUserStatus(db, u.id, "approved", "owner");
+      await grantCredit(db, { userId: u.id, usd: 1, by: "owner" });
+      return u.id;
+    };
+    const early = await user();
+    const late = await user();
+    const stuckDownload = await seed("downloading", 200, early);
+    const stuckTranscribe = await seed("transcribing", 200, late);
+    await charge(db, { userId: early, action: "youtube", usd: 0.71, sessionId: stuckDownload });
+    await charge(db, { userId: late, action: "upload", usd: 0.71, sessionId: stuckTranscribe });
+    const ids = await sweepStaleSessions(db);
+    expect(ids).toEqual(expect.arrayContaining([stuckDownload, stuckTranscribe]));
+    expect(await creditBalance(db, early)).toBe(1);
+    expect(await creditBalance(db, late)).toBe(0.29);
+    await sweepStaleSessions(db); // nothing more: the sessions are failed now
+    expect(await creditBalance(db, early)).toBe(1);
   });
 
   it("fails the running version of a session it fails", async () => {

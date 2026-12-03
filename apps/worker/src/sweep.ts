@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { QUEUES } from "@digestor/core";
-import { failAnalysisVersion, getRunningAnalysis, settlePreview, type Db } from "@digestor/core/server";
+import { failAnalysisVersion, getRunningAnalysis, refundIfFailedEarly, settlePreview, type Db, type Stage } from "@digestor/core/server";
 
 /** pg-boss queue for the stale-session sweep (scheduled every 15 minutes in main.ts). */
 export const SWEEP_QUEUE = "session.sweep";
@@ -47,25 +47,37 @@ const hasLiveJobFor = (queue: string, match: Record<string, string>) => sql`exis
  * Closes the gap where a job dies on its last attempt without its handler finishing (hard crash, OOM, reboot):
  * - a session in a processing stage, untouched for `staleMinutes`, with no live job → `failed`;
  * - a `running` analysis version older than `staleMinutes` whose session has no live job (or was just failed) → `failed`.
+ * A session failed in a stage before transcription (`EARLY_FAIL_STAGES`) gets its video charge back in full.
  * Returns the ids of the sessions marked failed.
  */
 export async function sweepStaleSessions(db: Db, now: Date = new Date(), staleMinutes = 120): Promise<string[]> {
   const cutoff = new Date(now.getTime() - staleMinutes * 60_000);
   const stages = sql.join(IN_PROGRESS.map((s) => sql`${s}`), sql`, `);
 
-  const failed = await db.execute<{ id: string }>(sql`
+  // `prev` is the row as it was (a self-join reads the pre-update stage): the stage the session failed in.
+  const failed = await db.execute<{ id: string; stage: Stage }>(sql`
     update sessions s
     set stage = 'failed', error = ${SWEEP_MESSAGE}, updated_at = now()
-    where s.stage in (${stages})
+    from sessions prev
+    where prev.id = s.id
+      and s.stage in (${stages})
       and s.updated_at < ${cutoff.toISOString()}::timestamptz
       and not ${hasLiveJob(sql.raw("s.id"))}
-    returning s.id
+    returning s.id, prev.stage
   `);
   const ids = failed.rows.map((r) => r.id);
 
-  for (const id of ids) {
+  const refundErrors: unknown[] = [];
+  for (const { id, stage } of failed.rows) {
     const running = await getRunningAnalysis(db, id);
     if (running) await failAnalysisVersion(db, running.id);
+    // Stuck before transcription (nothing paid ran): the video's charge comes back in full.
+    try {
+      await refundIfFailedEarly(db, id, stage);
+    } catch (err) {
+      console.error(`sweep: could not refund the video charge of session ${id}; the admin adjusts it`, err);
+      refundErrors.push(err);
+    }
   }
 
   const stale = await db.execute<{ id: string }>(sql`
@@ -76,6 +88,7 @@ export async function sweepStaleSessions(db: Db, now: Date = new Date(), staleMi
   `);
   for (const v of stale.rows) await failAnalysisVersion(db, v.id);
 
+  if (refundErrors.length > 0) throw new AggregateError(refundErrors, "session.sweep: a refund failed (see the log)");
   return ids;
 }
 

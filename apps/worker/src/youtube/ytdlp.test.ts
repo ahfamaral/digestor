@@ -6,10 +6,18 @@ import { describe, expect, it, vi } from "vitest";
 const runMock = vi.hoisted(() => vi.fn());
 vi.mock("../media/ffmpeg.js", async (orig) => ({ ...(await orig<typeof import("../media/ffmpeg.js")>()), run: runMock }));
 
+import { overLimitMessage } from "@digestor/core";
 import { FfmpegError, FfmpegTimeoutError } from "../media/ffmpeg.js";
 import { downloadYouTube, mapInfoJson, mapYtDlpError, sectionTimeoutMs, ytDlpArgs } from "./ytdlp.js";
 
 const fixture = JSON.parse(readFileSync(new URL("../../test/fixtures/ytdlp-info.json", import.meta.url), "utf8"));
+/**
+ * Recorded 2026-12-02 in the worker container (yt-dlp 2026.10.26), the whole-video arguments plus
+ * `--match-filters "duration<=?60"`, against a public ~10 min video (YouTube itself answered "not a bot" from this IP;
+ * the filter text comes from yt-dlp's common code, not the extractor): exit 0, this on stdout, nothing on stderr, and
+ * no file written (not even the info json).
+ */
+const durationFilterStdout = readFileSync(new URL("../../test/fixtures/ytdlp-duration-filter-stdout.txt", import.meta.url), "utf8");
 
 describe("mapInfoJson", () => {
   it("maps fields and formats the date", () => {
@@ -54,7 +62,30 @@ describe("mapYtDlpError", () => {
 // Texts below were observed from yt-dlp 2026.10.26 in the worker container (2026-10-30): the filter rejection with
 // --break-match-filters (exit 101, stdout) and the over-size skip (exit 0, stdout). A real live-stream URL was not
 // available, so the live case uses the same "does not pass filter" wording with a hand-written filter name.
+describe("mapYtDlpError: a video over the owner's length limit", () => {
+  it("the recorded duration-filter skip maps to the limit sentence with the owner's limit, not the live-stream one", () => {
+    expect(mapYtDlpError(durationFilterStdout, { maxDurationS: 7200 })).toBe(overLimitMessage(120));
+    expect(overLimitMessage(120)).toBe("This video is longer than your limit of 120 minutes.");
+  });
+  it("without the limit given, reads it from the filter yt-dlp names", () => {
+    expect(mapYtDlpError(durationFilterStdout)).toBe(overLimitMessage(1));
+    expect(mapYtDlpError(durationFilterStdout.replace("duration<=?60", "duration<=?7200"))).toBe(overLimitMessage(120));
+  });
+  it("the live filter still gives the live-stream sentence", () => {
+    expect(mapYtDlpError("[download] x does not pass filter (!is_live), skipping ..", { maxDurationS: 7200 })).toMatch(/Live streams/);
+  });
+});
+
 describe("downloadYouTube outcomes", () => {
+  it("a video over the length filter (exit 0, no file) fails with the limit sentence, and the filter is passed", async () => {
+    const base = path.join(os.tmpdir(), `ytdlp-test-${Math.random().toString(36).slice(2)}`);
+    runMock.mockResolvedValueOnce({ stdout: durationFilterStdout, stderr: "" });
+    await expect(downloadYouTube("https://youtu.be/x", base, {}, undefined, { maxDurationS: 7200 }))
+      .rejects.toThrow(/^This video is longer than your limit of 120 minutes\.$/);
+    const args: string[] = runMock.mock.lastCall![1];
+    expect(args[args.indexOf("--match-filters") + 1]).toBe("duration<=?7200");
+  });
+
   const out = () => path.join(os.tmpdir(), `ytdlp-test-${Math.random().toString(36).slice(2)}`);
 
   it("maps a filter rejection (exit 101, text on stdout only) to the live-stream sentence", async () => {
@@ -102,6 +133,16 @@ describe("downloadYouTube outcomes", () => {
 });
 
 describe("ytDlpArgs", () => {
+  it("a length limit adds a duration match filter (unknown length passes: ingest checks), kept apart from the live filter", () => {
+    const args = ytDlpArgs("u", "/o", {}, undefined, undefined, { maxDurationS: 7200 });
+    expect(args[args.indexOf("--match-filters") + 1]).toBe("duration<=?7200");
+    expect(args[args.indexOf("--break-match-filters") + 1]).toBe("!is_live");
+    expect(args.indexOf("--match-filters")).toBeLessThan(args.indexOf("--"));
+  });
+  it("no limit, or a section (the filter would see the whole stream's length), adds no duration filter", () => {
+    expect(ytDlpArgs("u", "/o", {})).not.toContain("--match-filters");
+    expect(ytDlpArgs("u", "/o", {}, undefined, { startS: 0, endS: 60 }, { maxDurationS: 7200 })).not.toContain("--match-filters");
+  });
   it("ytdlp args include size cap and live filter", () => {
     const args = ytDlpArgs("https://youtu.be/x", "/tmp/out", { MAX_UPLOAD_GB: "2" });
     expect(args).toContain("--no-playlist");

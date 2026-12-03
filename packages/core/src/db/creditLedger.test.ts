@@ -6,8 +6,8 @@ import { createUser, setUserStatus } from "./accounts.ts";
 import { createSession, deleteSession, setStage } from "./repo.ts";
 import { creditEntries } from "./schema.ts";
 import {
-  EARLY_FAIL_STAGES, adjustCredit, charge, creditBalance, creditSummary, grantCredit, refundCharge, refundReservation,
-  settleReservation,
+  EARLY_FAIL_STAGES, adjustCredit, charge, creditBalance, creditSummary, grantCredit, refundCharge, refundIfFailedEarly,
+  refundReservation, settleReservation,
 } from "./creditLedger.ts";
 
 let db: Db;
@@ -226,6 +226,52 @@ describe("refunds", () => {
     await charge(db, { userId: a, action: "upload", usd: 0.71, sessionId: s.id });
     await Promise.all([settleReservation(db, s.id, 0.2), refundReservation(db, s.id, "x"), settleReservation(db, s.id, 0.2)]);
     expect(await creditBalance(db, a)).toBe(1);
+  });
+});
+
+describe("refundIfFailedEarly", () => {
+  it.each(["uploaded", "downloading", "preparing"] as const)("gives the whole reservation back after a failure in %s, once", async (stage) => {
+    const a = await approved(1);
+    const s = await createSession(db, { ownerId: "owner", title: "T", source: "youtube" });
+    await charge(db, { userId: a, action: "youtube", usd: 0.71, sessionId: s.id });
+    await refundIfFailedEarly(db, s.id, stage);
+    await refundIfFailedEarly(db, s.id, stage);
+    expect(await creditBalance(db, a)).toBe(1);
+  });
+  it("gives back what a settle kept when the session then fails early", async () => {
+    const a = await approved(1);
+    const s = await createSession(db, { ownerId: "owner", title: "T", source: "upload" });
+    await charge(db, { userId: a, action: "upload", usd: 0.71, sessionId: s.id });
+    await settleReservation(db, s.id, 0.2);
+    await refundIfFailedEarly(db, s.id, "preparing");
+    expect(await creditBalance(db, a)).toBe(1);
+  });
+  it.each(["transcribing", "understanding", "awaiting_context", "indexing", "ready", "failed"] as const)(
+    "refunds nothing for %s (paid work ran)",
+    async (stage) => {
+      const a = await approved(1);
+      const s = await createSession(db, { ownerId: "owner", title: "T", source: "upload" });
+      await charge(db, { userId: a, action: "upload", usd: 0.71, sessionId: s.id });
+      await refundIfFailedEarly(db, s.id, stage);
+      expect(await creditBalance(db, a)).toBe(0.29);
+    },
+  );
+  it("refunds a clip-speech charge in full too (nothing paid ran), but a settle never touches it", async () => {
+    const a = await approved(1);
+    const s = await createSession(db, { ownerId: "owner", title: "T", source: "youtube" });
+    await charge(db, { userId: a, action: "clip_speech", usd: 0.05, sessionId: s.id });
+    await settleReservation(db, s.id, 0.01);
+    expect(await creditBalance(db, a)).toBe(0.95);
+    await refundIfFailedEarly(db, s.id, "downloading");
+    expect(await creditBalance(db, a)).toBe(1);
+  });
+  it("does nothing for a session with no charge", async () => {
+    const s = await createSession(db, { ownerId: "owner", title: "T", source: "upload" });
+    await refundIfFailedEarly(db, s.id, "preparing");
+    expect(await db.select().from(creditEntries)).toHaveLength(0);
+  });
+  it("EARLY_FAIL_STAGES are the stages before transcription", () => {
+    expect(EARLY_FAIL_STAGES).toEqual(["uploaded", "downloading", "preparing"]);
   });
 });
 

@@ -1,7 +1,7 @@
 import type { ChromaClient } from "chromadb";
 import { deleteSessionIndex } from "./search/index.js";
 import { releaseReadyAudio, type AudioDeps } from "./pipeline/audio.js";
-import { deleteAskThreads, deletePipelineRun, getRunningAnalysis, listSessionsWithExpiredVideo, updateSession, type Db, type LocalStorage, type Stage } from "@digestor/core/server";
+import { deleteAskThreads, deleteExpiredAuthSessions, deletePipelineRun, getRunningAnalysis, listSessionsWithExpiredVideo, updateSession, type Db, type LocalStorage, type Stage } from "@digestor/core/server";
 
 /** pg-boss queue for the daily video retention clean-up (scheduled 03:00 UTC in main.ts). */
 export const CLEANUP_QUEUE = "maintenance.cleanup";
@@ -72,18 +72,23 @@ export function videoRetentionDays(env: NodeJS.ProcessEnv = process.env): number
 export type DailyCleanupDeps = CleanupDeps & { storage: CleanupDeps["storage"] & AudioDeps["storage"] };
 
 /**
- * The daily `maintenance.cleanup` job: releases leftover `audio.mp3` of ready sessions, then the video retention. Each
- * part runs even when the other failed (a DB error in one never skips the other); a failure is rethrown afterwards so
- * the job shows as failed (both parts are safe to repeat).
+ * The daily `maintenance.cleanup` job: releases leftover `audio.mp3` of ready sessions, then the video retention, then
+ * purges expired sign-ins (`auth_sessions`). Each part runs even when another failed (a DB error in one never skips the
+ * others); a failure is rethrown afterwards so the job shows as failed (every part is safe to repeat).
  */
 export async function runDailyCleanup(
   deps: DailyCleanupDeps,
   days: number,
-  parts = { releaseReadyAudio, runVideoRetention },
-): Promise<{ released: number; removed: number }> {
+  parts: {
+    releaseReadyAudio: typeof releaseReadyAudio;
+    runVideoRetention: typeof runVideoRetention;
+    deleteExpiredAuthSessions: (db: Db) => Promise<number>;
+  } = { releaseReadyAudio, runVideoRetention, deleteExpiredAuthSessions },
+): Promise<{ released: number; removed: number; signInsPurged: number }> {
   const failures: unknown[] = [];
   let released = 0;
   let removed = 0;
+  let signInsPurged = 0;
   try {
     released = (await parts.releaseReadyAudio(deps)).released;
     if (released > 0) console.log(`cleanup: released audio.mp3 of ${released} ready session(s)`);
@@ -98,6 +103,13 @@ export async function runDailyCleanup(
     console.error("cleanup: the video retention failed", err);
     failures.push(err);
   }
+  try {
+    signInsPurged = await parts.deleteExpiredAuthSessions(deps.db);
+    if (signInsPurged > 0) console.log(`cleanup: purged ${signInsPurged} expired sign-in(s)`);
+  } catch (err) {
+    console.error("cleanup: could not purge expired sign-ins", err);
+    failures.push(err);
+  }
   if (failures.length > 0) throw new AggregateError(failures, "maintenance.cleanup: a part failed (see the log)");
-  return { released, removed };
+  return { released, removed, signInsPurged };
 }

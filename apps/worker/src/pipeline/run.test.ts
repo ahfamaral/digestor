@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { ChromaClient } from "chromadb";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { personAt, type RecordRef, type ContextCard, type Fact, type ResumePayload, type Transcript, type Word } from "@digestor/core";
+import { overLimitMessage, personAt, reservationUsd, sessionEstimateUsd, type RecordRef, type ContextCard, type Fact, type ResumePayload, type Transcript, type Word } from "@digestor/core";
 import {
   LocalStorage,
   createDb,
@@ -36,7 +36,14 @@ import {
   failProxy,
   sessionRecords,
   PREVIEW_FAILED,
+  charge,
+  createUser,
+  creditBalance,
+  grantCredit,
+  setUserLimits,
+  setUserStatus,
   type Db,
+  type PipelineRun,
 } from "@digestor/core/server";
 import * as media from "../media/ffmpeg.js";
 import { FakeTranscriber, TranscriptionError, type Transcriber } from "../transcribe/assemblyai.js";
@@ -128,6 +135,8 @@ type Setup = {
   /** A record linked at upload (its fetches go through `fetch`). */
   record?: RecordRef;
   fetch?: typeof fetch;
+  /** The session's owner (default: the `owner` row). */
+  ownerId?: string;
 };
 
 const notCalled: typeof downloadYouTube = async () => {
@@ -137,9 +146,10 @@ const notCalled: typeof downloadYouTube = async () => {
 const testChroma = new ChromaClient({ host: new URL(process.env.CHROMA_URL ?? "http://chroma:8000").hostname, port: 8000 });
 
 async function setup(o: Setup = {}) {
+  const ownerId = o.ownerId ?? "owner";
   const session = o.youtube
-    ? await createSession(db, { ownerId: "owner", title: "YouTube video", source: "youtube", sourceUrl: "https://www.youtube.com/watch?v=abc" })
-    : await createSession(db, { ownerId: "owner", title: "Upload", source: "upload" });
+    ? await createSession(db, { ownerId, title: "YouTube video", source: "youtube", sourceUrl: "https://www.youtube.com/watch?v=abc" })
+    : await createSession(db, { ownerId, title: "Upload", source: "upload" });
   if (!o.youtube) {
     const originalKey = storage.key(session.id, "original.mp4");
     await copyFile(o.fixture ?? LONG, storage.resolve(originalKey));
@@ -676,6 +686,165 @@ describe("pipeline", () => {
     } finally {
       log.mockRestore();
     }
+  });
+});
+
+describe("credit: settling the video's reservation", () => {
+  const MIN = 60_000;
+  const GRANTED = 5;
+  let log: ReturnType<typeof vi.spyOn>;
+  let err: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    log = vi.spyOn(console, "log").mockImplementation(() => {});
+    err = vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    log.mockRestore();
+    err.mockRestore();
+  });
+
+  /** An approved user with a 120-minute limit and $5 of credit. */
+  async function user(): Promise<string> {
+    const u = (await createUser(db, { email: `run-${Math.random().toString(36).slice(2)}@x.com`, password: "pw" }))!;
+    await setUserStatus(db, u.id, "approved", "owner");
+    await setUserLimits(db, u.id, { maxVideoMinutes: 120, maxUploadMb: 2048, maxConcurrent: 1 });
+    await grantCredit(db, { userId: u.id, usd: GRANTED, by: "owner" });
+    return u.id;
+  }
+  /** What the web route reserves for a new video of this user. */
+  async function reserve(userId: string, sessionId: string, o: { action?: "upload" | "youtube"; goal?: boolean } = {}) {
+    const usd = reservationUsd(120, { captions: true, goal: o.goal ?? false });
+    const r = await charge(db, { userId, action: o.action ?? "upload", usd, sessionId });
+    if (!r.ok) throw new Error(`charge refused: ${r.reason}`);
+    return usd;
+  }
+  /** The real ffprobe on the fixture, with the length replaced (a 100 s file standing in for a long video). */
+  const probedAs = (durationMs: number): PipelineDeps["media"] => ({
+    ...media,
+    probe: async (p: string) => ({ ...(await media.probe(p)), durationMs }),
+  });
+  const noProxy = async () => {};
+  /** The run as it stands when `ingest` is the next step (the step reads only the session id). */
+  const atIngest = (sessionId: string): PipelineRun => ({ sessionId, nextStep: "ingest", round: 0, answers: [], updatedAt: new Date() });
+
+  it("a video longer than the owner's limit fails with the limit sentence and gives the whole reservation back", async () => {
+    const owner = await user();
+    const { sessionId, deps } = await setup({ ownerId: owner, media: probedAs(130 * MIN), enqueueProxy: noProxy });
+    await reserve(owner, sessionId);
+    expect(await creditBalance(db, owner)).toBeLessThan(GRANTED);
+    expect(await STEPS.ingest(deps, atIngest(sessionId))).toEqual({ stop: true });
+    expect(await getSession(db, sessionId)).toMatchObject({ stage: "failed", error: "This video is longer than your limit of 120 minutes." });
+    expect(overLimitMessage(120)).toBe("This video is longer than your limit of 120 minutes.");
+    expect(await creditBalance(db, owner)).toBe(GRANTED);
+  });
+
+  it("a video within the limit settles the reservation to its estimate, once, when ingest runs twice (a retry)", async () => {
+    const owner = await user();
+    const { sessionId, deps } = await setup({ ownerId: owner, media: probedAs(30 * MIN), enqueueProxy: noProxy });
+    await updateSession(db, sessionId, { goal: "Find the budget numbers" });
+    await reserve(owner, sessionId, { goal: true });
+    expect(await STEPS.ingest(deps, atIngest(sessionId))).toEqual({ next: "transcribe" });
+    expect(await STEPS.ingest(deps, atIngest(sessionId))).toEqual({ next: "transcribe" });
+    const estimate = sessionEstimateUsd(30 * MIN, { captions: true, goal: true });
+    expect(await creditBalance(db, owner)).toBeCloseTo(GRANTED - estimate, 6);
+  });
+
+  it("an audio-only file settles without the captions read", async () => {
+    const owner = await user();
+    const { sessionId, deps } = await setup({ ownerId: owner, fixture: AUDIO, audioOnlyAck: true, media: probedAs(30 * MIN), enqueueProxy: noProxy });
+    await reserve(owner, sessionId);
+    await STEPS.ingest(deps, atIngest(sessionId));
+    expect(await creditBalance(db, owner)).toBeCloseTo(GRANTED - sessionEstimateUsd(30 * MIN, { captions: false, goal: false }), 6);
+  });
+
+  it("a video at exactly the limit is accepted", async () => {
+    const owner = await user();
+    const { sessionId, deps } = await setup({ ownerId: owner, media: probedAs(120 * MIN), enqueueProxy: noProxy });
+    await reserve(owner, sessionId);
+    expect(await STEPS.ingest(deps, atIngest(sessionId))).toEqual({ next: "transcribe" });
+  });
+
+  it("an unreadable file (failed while preparing) gives the whole reservation back", async () => {
+    const owner = await user();
+    const fixture = path.join(root, `unreadable-${Math.random().toString(36).slice(2)}.mp4`);
+    await writeFile(fixture, "not a video");
+    const { sessionId, start } = await setup({ ownerId: owner, fixture });
+    await reserve(owner, sessionId);
+    expect(await start()).toBe("stopped");
+    expect(await creditBalance(db, owner)).toBe(GRANTED);
+  });
+
+  it("YouTube's verdict at download gives the whole reservation back", async () => {
+    const owner = await user();
+    const message = mapYtDlpError("ERROR: [youtube] abc: Private video. Sign in if you've been granted access");
+    const { sessionId, deps } = await setup({ ownerId: owner, youtube: async () => { throw new YouTubeDownloadError(message, ""); } });
+    await reserve(owner, sessionId, { action: "youtube" });
+    await handleStart({ db, deps }, { sessionId }, { retryCount: 0, retryLimit: 2 });
+    expect(await getSession(db, sessionId)).toMatchObject({ stage: "failed", error: message });
+    expect(await creditBalance(db, owner)).toBe(GRANTED);
+  });
+
+  it("YouTube refusing a video over the owner's limit before downloading gives the reservation back", async () => {
+    const owner = await user();
+    const seen: unknown[][] = [];
+    const { sessionId, deps } = await setup({
+      ownerId: owner,
+      youtube: async (...a) => {
+        seen.push(a);
+        throw new YouTubeDownloadError(overLimitMessage(120), "");
+      },
+    });
+    await reserve(owner, sessionId, { action: "youtube" });
+    await handleStart({ db, deps }, { sessionId }, { retryCount: 0, retryLimit: 2 });
+    expect(seen[0]![4]).toEqual({ maxDurationS: 7200 }); // the owner's limit goes to yt-dlp's filter
+    expect(await getSession(db, sessionId)).toMatchObject({ stage: "failed", error: "This video is longer than your limit of 120 minutes." });
+    expect(await creditBalance(db, owner)).toBe(GRANTED);
+  });
+
+  it("a part of a video (a monitor speech) gives yt-dlp no length filter: ingest checks the part", async () => {
+    const owner = await user();
+    const seen: unknown[][] = [];
+    const stub = youtubeStub({ title: "T", description: "", channel: "C", uploadDate: null, webpageUrl: "https://www.youtube.com/watch?v=abc", durationS: 30060 });
+    const { sessionId, start } = await setup({
+      ownerId: owner,
+      context: [draft()],
+      youtube: async (...a) => {
+        seen.push(a);
+        return stub(...a);
+      },
+    });
+    await updateSession(db, sessionId, { sourceStartMs: 1_000_000, sourceEndMs: 1_137_000 });
+    await start();
+    expect(seen[0]![4]).toBeUndefined();
+  });
+
+  it("a download that fails for no known cause on the final attempt gives the reservation back", async () => {
+    const owner = await user();
+    const { sessionId, deps } = await setup({ ownerId: owner, youtube: async () => { throw new Error("socket hang up"); } });
+    await reserve(owner, sessionId, { action: "youtube" });
+    await expect(handleStart({ db, deps }, { sessionId }, { retryCount: 0, retryLimit: 2 })).rejects.toBeInstanceOf(YouTubeDownloadError);
+    expect(await creditBalance(db, owner)).toBeLessThan(GRANTED); // a retry is coming: nothing back yet
+    await expect(handleStart({ db, deps }, { sessionId }, { retryCount: 2, retryLimit: 2 })).rejects.toBeInstanceOf(YouTubeDownloadError);
+    expect((await getSession(db, sessionId))!.stage).toBe("failed");
+    expect(await creditBalance(db, owner)).toBe(GRANTED);
+  });
+
+  it("a final-attempt failure while transcribing refunds nothing beyond the settle", async () => {
+    const owner = await user();
+    const broken: Transcriber = { transcribe: async () => { throw new Error("AssemblyAI 503"); } };
+    const { sessionId, deps } = await setup({ ownerId: owner, media: probedAs(30 * MIN), transcriber: broken, enqueueProxy: noProxy });
+    await reserve(owner, sessionId);
+    await expect(handleStart({ db, deps }, { sessionId }, { retryCount: 2, retryLimit: 2 })).rejects.toThrow("AssemblyAI 503");
+    expect((await getSession(db, sessionId))!.stage).toBe("failed");
+    expect(await creditBalance(db, owner)).toBeCloseTo(GRANTED - sessionEstimateUsd(30 * MIN, { captions: true, goal: false }), 6);
+  });
+
+  it("no speech (failed while transcribing) refunds nothing beyond the settle", async () => {
+    const owner = await user();
+    const { sessionId, start } = await setup({ ownerId: owner, media: probedAs(30 * MIN), transcript: { ...transcript, words: [] }, enqueueProxy: noProxy });
+    await reserve(owner, sessionId);
+    expect(await start()).toBe("stopped");
+    expect(await creditBalance(db, owner)).toBeCloseTo(GRANTED - sessionEstimateUsd(30 * MIN, { captions: true, goal: false }), 6);
   });
 });
 

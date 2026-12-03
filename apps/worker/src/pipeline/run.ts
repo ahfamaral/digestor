@@ -1,5 +1,5 @@
 import path from "node:path";
-import { suggestRecord, type ContextCard, type Fact, type Participant, type PipelineStep, type ResumePayload, type Transcript } from "@digestor/core";
+import { overLimitMessage, sessionEstimateUsd, suggestRecord, type ContextCard, type Fact, type Participant, type PipelineStep, type ResumePayload, type Transcript } from "@digestor/core";
 import {
   advancePipelineRun,
   createCustomPerson,
@@ -11,6 +11,10 @@ import {
   getPipelineRun,
   getSession,
   getTranscript,
+  getUser,
+  refundIfFailedEarly,
+  refundReservation,
+  settleReservation,
   listAttributions,
   requestProxy,
   settlePreview,
@@ -26,6 +30,7 @@ import {
   type PipelineRun,
   type Session,
   type Stage,
+  type User,
 } from "@digestor/core/server";
 import type { ChromaClient } from "chromadb";
 import { understandContext } from "../agents/context.js";
@@ -154,28 +159,47 @@ async function applyNameEdits(db: Db, sessionId: string, edits: CardEdits): Prom
   }
 }
 
+/**
+ * Fails a session in a stage before transcription (`download`, `ingest`): its video charge comes back in full first, so
+ * a refund that throws leaves the session as it was and the retried step tries again (the refund is idempotent).
+ */
+async function failEarly(db: Db, sessionId: string, stage: Stage, progress: number, message: string): Promise<typeof STOP> {
+  await refundIfFailedEarly(db, sessionId, stage);
+  await setStage(db, sessionId, "failed", progress, message);
+  return STOP;
+}
+
+/** The session's owner, whose limits apply; a missing row (shouldn't happen) means no limit and no settle, logged. */
+async function ownerOf(db: Db, session: Session): Promise<User | null> {
+  const owner = await getUser(db, session.ownerId);
+  if (!owner) console.error(`[pipeline] session ${session.id}: owner ${session.ownerId} not found; no length limit, reservation not settled`);
+  return owner;
+}
+
 const download: Step = async (deps, s) => {
   const { db, storage } = deps;
   await setStage(db, s.sessionId, "downloading", 2);
   const session = await requireSession(db, s.sessionId);
   if (!session.sourceUrl) {
     console.error(`[pipeline] YouTube session ${s.sessionId} has no source URL`);
-    await setStage(db, s.sessionId, "failed", 2, DOWNLOAD_FAILED_MESSAGE);
-    return STOP;
+    return failEarly(db, s.sessionId, "downloading", 2, DOWNLOAD_FAILED_MESSAGE);
   }
+  // A whole video longer than the owner's limit is refused by yt-dlp before it downloads (ingest checks again).
+  const owner = await ownerOf(db, session);
   let result: Awaited<ReturnType<typeof downloadYouTube>>;
   try {
     // A speech clipped from the monitor: only its part of the video (times in the session are relative to it).
     const section = session.sourceStartMs !== null && session.sourceEndMs !== null
       ? { startS: Math.floor(session.sourceStartMs / 1000), endS: Math.ceil(session.sourceEndMs / 1000) }
       : undefined;
+    // The length filter is for a whole video only (on a part it would see the whole stream's length).
+    const limits = !section && owner ? { maxDurationS: owner.maxVideoMinutes * 60 } : undefined;
     // yt-dlp appends the extension (.mp4).
-    result = await deps.youtube.downloadYouTube(session.sourceUrl, storage.resolve(storage.key(s.sessionId, "original")), undefined, section);
+    result = await deps.youtube.downloadYouTube(session.sourceUrl, storage.resolve(storage.key(s.sessionId, "original")), undefined, section, limits);
   } catch (err) {
     // YouTube's verdict (private, age-restricted, live, too large, unavailable, blocked, too slow): a retry can't change it.
     if (err instanceof YouTubeDownloadError && err.message !== DOWNLOAD_FAILED_MESSAGE) {
-      await setStage(db, s.sessionId, "failed", 2, err.message);
-      return STOP;
+      return failEarly(db, s.sessionId, "downloading", 2, err.message);
     }
     // No known cause (a network blip, a YouTube 5xx, an unexpected error): thrown for pg-boss to retry (nothing paid has
     // run yet); the final attempt fails the session with DOWNLOAD_FAILED_MESSAGE (`failureMessage` in jobs.ts).
@@ -210,12 +234,20 @@ const ingest: Step = async (deps, s) => {
   } catch (err) {
     // Zero-byte, truncated or not a video at all: retrying can't help.
     console.error(`[pipeline] probe failed for session ${s.sessionId}:`, err);
-    await setStage(db, s.sessionId, "failed", 5, UNREADABLE_VIDEO);
+    return failEarly(db, s.sessionId, "preparing", 5, UNREADABLE_VIDEO);
+  }
+  // The owner's length limit: the authority (an upload, or a YouTube video whose length yt-dlp didn't know).
+  const owner = await ownerOf(db, session);
+  if (owner && info.durationMs > owner.maxVideoMinutes * 60_000) {
+    await refundReservation(db, s.sessionId, "Longer than the account's limit");
+    await setStage(db, s.sessionId, "failed", 5, overLimitMessage(owner.maxVideoMinutes));
     return STOP;
   }
-  if (!info.hasAudio) {
-    await setStage(db, s.sessionId, "failed", 5, NO_AUDIO);
-    return STOP;
+  if (!info.hasAudio) return failEarly(db, s.sessionId, "preparing", 5, NO_AUDIO);
+  // The reservation (the owner's longest video) comes down to this video's estimate; a retry settles nothing more. A
+  // clip-speech charge was the estimate already and is left alone.
+  if (owner) {
+    await settleReservation(db, s.sessionId, sessionEstimateUsd(info.durationMs, { captions: info.hasVideo, goal: !!session.goal }));
   }
   // No picture: go on as audio-only (clips show a waveform). An audio extension was acknowledged at upload; a video
   // container without a picture wasn't, so the web shows the same notice from `hasVideo` false + `audioOnlyAck` false.

@@ -3,7 +3,7 @@ import pg from "pg";
 import { eq } from "drizzle-orm";
 import { createDb, type Db } from "./client.ts";
 import {
-  createAuthSession, createUser, deleteAuthSession, deleteUserSessions, findUserByEmail, getUser, setPassword,
+  createAuthSession, createUser, deleteAuthSession, deleteExpiredAuthSessions, deleteUserSessions, findUserByEmail, getUser, setPassword,
   setUserLimits, setUserStatus, userForToken,
 } from "./accounts.ts";
 import { authSessions } from "./schema.ts";
@@ -98,6 +98,17 @@ describe("auth sessions", () => {
     await userForToken(db, token);
     const [b] = await db.select().from(authSessions).where(eq(authSessions.userId, u.id));
     expect(b!.lastSeenAt.getTime()).toBe(seen.getTime());
+  });
+  it("deleteExpiredAuthSessions removes only expired tokens", async () => {
+    const u = (await createUser(db, { email: "g@x.com", password: "pw" }))!;
+    const live = (await createAuthSession(db, u.id)).token;
+    await createAuthSession(db, u.id);
+    const [, old] = await db.select().from(authSessions).where(eq(authSessions.userId, u.id));
+    await db.update(authSessions).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(authSessions.tokenHash, old!.tokenHash));
+    expect(await deleteExpiredAuthSessions(db)).toBe(1);
+    expect(await db.select().from(authSessions).where(eq(authSessions.userId, u.id))).toHaveLength(1);
+    expect((await userForToken(db, live))!.id).toBe(u.id);
+    expect(await deleteExpiredAuthSessions(db)).toBe(0);
   });
   it("setPassword and deleteUserSessions delete the user's tokens", async () => {
     const u = (await createUser(db, { email: "f@x.com", password: "pw" }))!;

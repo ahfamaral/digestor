@@ -213,8 +213,8 @@ export async function creditSummary(
   );
 }
 
-/** The session's reservation: its earliest `upload`/`youtube` charge. */
-async function reservationOf(tx: Db, sessionId: string): Promise<ChargeRow | undefined> {
+/** The session's earliest charge among `actions` (a session has one new-video charge). */
+async function videoChargeOf(tx: Db, sessionId: string, actions: CreditAction[]): Promise<ChargeRow | undefined> {
   const [charged] = await tx
     .select()
     .from(creditEntries)
@@ -222,7 +222,7 @@ async function reservationOf(tx: Db, sessionId: string): Promise<ChargeRow | und
       and(
         eq(creditEntries.sessionId, sessionId),
         eq(creditEntries.kind, "charge"),
-        inArray(creditEntries.action, RESERVATION_ACTIONS),
+        inArray(creditEntries.action, actions),
       ),
     )
     .orderBy(asc(creditEntries.createdAt))
@@ -230,9 +230,11 @@ async function reservationOf(tx: Db, sessionId: string): Promise<ChargeRow | und
   return charged;
 }
 
-async function reservationGiveBack(db: Db, sessionId: string, key: string, note: string, target: (reservedUsd: number) => number) {
+async function reservationGiveBack(
+  db: Db, sessionId: string, actions: CreditAction[], key: string, note: string, target: (reservedUsd: number) => number,
+) {
   await db.transaction(async (tx) => {
-    const charged = await reservationOf(tx, sessionId);
+    const charged = await videoChargeOf(tx, sessionId, actions);
     if (!charged) return;
     await lockUser(tx, charged.userId);
     await giveBack(tx, charged, { targetUsd: target(-Number(charged.amountUsd)), key, note });
@@ -241,16 +243,32 @@ async function reservationGiveBack(db: Db, sessionId: string, key: string, note:
 
 /**
  * The video was processed: refund what the reservation held beyond the real cost. Writes its marker (key
- * `settle:<sessionId>`) even when nothing is due, so a second settle changes nothing.
+ * `settle:<sessionId>`) even when nothing is due, so a second settle changes nothing. Only an `upload`/`youtube`
+ * reservation is settled: a `clip_speech` charge was already the known estimate.
  */
 export async function settleReservation(db: Db, sessionId: string, actualUsd: number): Promise<void> {
   if (!Number.isFinite(actualUsd)) throw new Error(`settleReservation: cost is not a finite number (${actualUsd})`);
-  return reservationGiveBack(db, sessionId, `settle:${sessionId}`, "Settled to the real cost", (reserved) =>
+  return reservationGiveBack(db, sessionId, RESERVATION_ACTIONS, `settle:${sessionId}`, "Settled to the real cost", (reserved) =>
     Math.max(0, reserved - actualUsd),
   );
 }
 
-/** The video failed before transcription: give back the rest of the reservation (key `fullrefund:<sessionId>`). */
+/**
+ * The video failed before transcription (or was over the owner's length limit): give back the rest of its charge, a
+ * reservation or a `clip_speech` charge (key `fullrefund:<sessionId>`). Safe after a settle and when repeated.
+ */
 export function refundReservation(db: Db, sessionId: string, note: string): Promise<void> {
-  return reservationGiveBack(db, sessionId, `fullrefund:${sessionId}`, note, (reserved) => reserved);
+  return reservationGiveBack(db, sessionId, NEW_VIDEO_ACTIONS, `fullrefund:${sessionId}`, note, (reserved) => reserved);
+}
+
+/** The refund note of a video that failed before anything paid ran. */
+const EARLY_FAIL_NOTE = "Failed before transcription";
+
+/**
+ * A session failed while in `stageAtFailure`: when that is one of `EARLY_FAIL_STAGES` (nothing paid ran), its video
+ * charge comes back in full (`refundReservation`); a later stage refunds nothing (the admin adjusts by hand).
+ */
+export async function refundIfFailedEarly(db: Db, sessionId: string, stageAtFailure: Stage): Promise<void> {
+  if (!EARLY_FAIL_STAGES.includes(stageAtFailure)) return;
+  await refundReservation(db, sessionId, EARLY_FAIL_NOTE);
 }

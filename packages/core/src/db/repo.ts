@@ -45,10 +45,14 @@ export async function createSession(
   return row!;
 }
 
-/** Sessions created more than `olderThanDays` ago whose source video hasn't been removed yet. */
+/** Sessions created more than `olderThanDays` ago whose source video hasn't been removed yet (public demo sessions never expire). */
 export async function listSessionsWithExpiredVideo(db: Db, olderThanDays: number): Promise<Session[]> {
   const cutoff = new Date(Date.now() - olderThanDays * 86_400_000);
-  return db.select().from(sessions).where(and(lt(sessions.createdAt, cutoff), isNull(sessions.videoDeletedAt)));
+  // Public demo sessions keep their video, transcript index and run row: visitors can look around them for good.
+  return db
+    .select()
+    .from(sessions)
+    .where(and(lt(sessions.createdAt, cutoff), isNull(sessions.videoDeletedAt), eq(sessions.isPublic, false)));
 }
 
 /** `ready` sessions that still have their `audio.mp3` (the daily clean-up deletes it; nothing reads it after transcription). */

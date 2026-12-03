@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
+import { overLimitMessage } from "@digestor/core";
 import { FfmpegError, FfmpegTimeoutError, run } from "../media/ffmpeg.js";
 import { withYouTubeCookies } from "./cookieJar.js";
 
@@ -60,12 +61,24 @@ const LIVE_MESSAGE = "Live streams can't be processed. Try again after the strea
  */
 export const DOWNLOAD_FAILED_MESSAGE = "Couldn't download this video from YouTube.";
 
-export function mapYtDlpError(stderr: string): string {
+/** What a download may be limited to: the owner's longest video, in seconds (`users.max_video_minutes` × 60). */
+export type DownloadLimits = { maxDurationS?: number };
+
+/**
+ * yt-dlp skipping a video over the duration match filter (`ytDlpArgs`). Recorded 2026-12-02 (yt-dlp 2026.10.26): exit 0,
+ * "[download] <title> does not pass filter (duration<=?<seconds>), skipping .." on stdout, no file written.
+ */
+const DURATION_FILTER = /does not pass filter \(duration<=\?(\d+)\)/i;
+
+export function mapYtDlpError(stderr: string, limits: DownloadLimits = {}): string {
   if (!/confirm your age/i.test(stderr) && /Sign in to confirm|not a bot/i.test(stderr))
     return "YouTube blocked this download from the server. Download the video yourself and upload the file instead.";
   if (/Private video/i.test(stderr)) return "This video is private.";
   if (/confirm your age|age-restricted/i.test(stderr)) return "This video is age-restricted and can't be downloaded.";
   if (/File is larger than max-filesize/i.test(stderr)) return "This video is larger than the upload limit.";
+  // Before the live check: both are "does not pass filter", the duration one names its filter.
+  const overLimit = DURATION_FILTER.exec(stderr);
+  if (overLimit) return overLimitMessage(Math.round((limits.maxDurationS ?? Number(overLimit[1])) / 60));
   if (/does not pass filter|due to --break-match-filter/i.test(stderr))
     return LIVE_MESSAGE;
   if (/Video unavailable/i.test(stderr)) return "This video is unavailable or was removed.";
@@ -83,7 +96,11 @@ export type VideoSection = { startS: number; endS: number };
 
 export function ytDlpArgs(
   url: string, outPathNoExt: string, env: NodeJS.ProcessEnv = process.env, cookiesPath?: string, section?: VideoSection,
+  limits: DownloadLimits = {},
 ): string[] {
+  // A video over the owner's limit is skipped before any byte is fetched. `?` lets an unknown length through (ingest
+  // checks the probed length anyway: it is the authority). Not for a section: the filter would see the whole stream.
+  const durationFilter = !section && limits.maxDurationS !== undefined ? ["--match-filters", `duration<=?${limits.maxDurationS}`] : [];
   return [
     // yt-dlp needs a JS runtime to solve YouTube's challenges; it only looks for deno unless told otherwise.
     "--js-runtimes", "node",
@@ -99,6 +116,8 @@ export function ytDlpArgs(
     // transcript shows where the speech really starts). The size cap is for whole videos: a section is short by
     // construction, and the cap would compare against the whole stream's size.
     ...(section ? ["--download-sections", `*${section.startS}-${section.endS}`] : ["--max-filesize", `${maxFilesizeGb(env)}G`]),
+    // A skip, not a stop: yt-dlp exits 0 with the filter on stdout (`mapYtDlpError`), unlike the live filter's exit 101.
+    ...durationFilter,
     "--break-match-filters", "!is_live",
     "--write-info-json",
     "--no-progress",
@@ -121,6 +140,7 @@ export async function downloadYouTube(
   outPathNoExt: string,
   env: NodeJS.ProcessEnv = process.env,
   section?: VideoSection,
+  limits: DownloadLimits = {},
 ): Promise<{ videoPath: string; metadata: YouTubeMetadata }> {
   const infoPath = `${outPathNoExt}.info.json`;
   let output = "";
@@ -131,7 +151,7 @@ export async function downloadYouTube(
         // Either run has a time limit that kills yt-dlp's process group (its ffmpeg child too): a stalled run must not
         // hold the slot forever. A section gets 4 × its length; a whole video a generous fixed limit.
         const { stdout, stderr } = await run(
-          "yt-dlp", ytDlpArgs(url, outPathNoExt, env, cookies, section),
+          "yt-dlp", ytDlpArgs(url, outPathNoExt, env, cookies, section, limits),
           { timeoutMs: section ? sectionTimeoutMs(section) : WHOLE_VIDEO_TIMEOUT_MS, killGroup: true },
         );
         output = `${stdout}\n${stderr}`;
@@ -144,12 +164,12 @@ export async function downloadYouTube(
         if (cookies && /Sign in to confirm|not a bot/i.test(stderr)) {
           console.warn("[youtube] blocked even with YTDLP_COOKIES_FILE: the cookies may have expired; export fresh ones (docs/deploy.md).");
         }
-        throw new YouTubeDownloadError(mapYtDlpError(stderr), stderr);
+        throw new YouTubeDownloadError(mapYtDlpError(stderr, limits), stderr);
       }
     });
     // An over-size file is a *skip*: yt-dlp exits 0, prints "File is larger than max-filesize" on stdout and writes
-    // only the info json.
-    if (!existsSync(`${outPathNoExt}.mp4`)) throw new YouTubeDownloadError(mapYtDlpError(output), output.slice(-2000));
+    // only the info json. So is a video over the duration filter (no info json either).
+    if (!existsSync(`${outPathNoExt}.mp4`)) throw new YouTubeDownloadError(mapYtDlpError(output, limits), output.slice(-2000));
     const metadata = mapInfoJson(JSON.parse(await readFile(infoPath, "utf8")));
     return { videoPath: `${outPathNoExt}.mp4`, metadata };
   } catch (err) {

@@ -69,6 +69,12 @@ export async function deleteAuthSession(db: Db, token: string): Promise<void> {
   await db.delete(authSessions).where(eq(authSessions.tokenHash, hashToken(token)));
 }
 
+/** Removes sign-ins past their expiry (the daily `maintenance.cleanup`); returns how many. */
+export async function deleteExpiredAuthSessions(db: Db): Promise<number> {
+  const gone = await db.delete(authSessions).where(lt(authSessions.expiresAt, new Date())).returning({ tokenHash: authSessions.tokenHash });
+  return gone.length;
+}
+
 export async function deleteUserSessions(db: Db, userId: string): Promise<void> {
   await db.delete(authSessions).where(eq(authSessions.userId, userId));
 }

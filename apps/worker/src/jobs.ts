@@ -24,6 +24,7 @@ import {
   getSession,
   getSessionRecord,
   getTranscript,
+  refundIfFailedEarly,
   releaseMomentCheck,
   failTrack,
   failClipRender,
@@ -102,9 +103,12 @@ async function failRunningAnalysis(db: Db, sessionId: string): Promise<void> {
 
 async function failSession(ctx: JobContext, sessionId: string, err: unknown): Promise<void> {
   const message = failureMessage(err);
-  const progress = (await getSession(ctx.db, sessionId))?.progress ?? 0;
+  const session = await getSession(ctx.db, sessionId);
   await failRunningAnalysis(ctx.db, sessionId);
-  await setStage(ctx.db, sessionId, "failed", progress, message);
+  // Before transcription nothing paid ran: the video's charge comes back in full. Later failures refund nothing (the
+  // admin adjusts). The refund goes first: if it throws, the session stays in its stage for the sweep, which refunds.
+  if (session) await refundIfFailedEarly(ctx.db, sessionId, session.stage);
+  await setStage(ctx.db, sessionId, "failed", session?.progress ?? 0, message);
 }
 
 /** Errors a retry can't fix (vendor rejected the file, key missing): fail at once instead of retrying. */
