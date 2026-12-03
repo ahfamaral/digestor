@@ -8,7 +8,7 @@ export const STEPS = ["Upload", "Processing", "Context", "Briefing", "Prepare", 
 export type Step = (typeof STEPS)[number];
 
 /** The bar's link texts and their language, when not Digestor's English. */
-export type AppBarLabels = { sessions: string; monitor: string; skip: string; lang?: string };
+export type AppBarLabels = { sessions: string; monitor: string; skip: string; lang?: string; signIn?: string };
 
 const FOCUS = "rounded outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2";
 
@@ -82,7 +82,12 @@ export function AppBar({ current, session, facts = { hasClips: false, allReadyRe
       )}
       <div className="flex items-center gap-2">
         {children}
-        {!signedOut && <AccountMenu />}
+        {!signedOut && labels?.signIn && (
+          <Link href="/login" className={cn("inline-flex h-8 items-center px-1 text-sm font-medium text-muted-foreground hover:text-foreground", FOCUS)}>
+            {labels.signIn}
+          </Link>
+        )}
+        {!signedOut && !labels?.signIn && <AccountMenu />}
       </div>
     </header>
   );

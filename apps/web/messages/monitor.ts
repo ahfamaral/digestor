@@ -10,6 +10,7 @@ export const monitorEn = {
     sessions: "Sessions",
     monitor: "Monitor",
     skip: "Skip to content",
+    signIn: "Sign in",
   },
   dataNote: "Official records of the Câmara dos Deputados since 1 February 2026 (party history since 2023), updated nightly. Times are Brasília time.",
   search: {
@@ -379,6 +380,7 @@ export const monitorPtBR: MonitorMessages = {
     sessions: "Sessões",
     monitor: "Monitor",
     skip: "Pular para o conteúdo",
+    signIn: "Entrar",
   },
   dataNote: "Registros oficiais da Câmara dos Deputados desde 1º de fevereiro de 2026 (histórico partidário desde 2023), atualizados diariamente. Horários de Brasília.",
   search: {
