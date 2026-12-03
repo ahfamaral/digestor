@@ -15,5 +15,7 @@ export default defineConfig({
     exclude: ["node_modules/**", ".next/**"],
     globalSetup: ["./test/dbSetup.ts"],
     fileParallelism: false,
+    // The disk guard measures the host's disk: off in tests unless a test turns it on (spending.test.ts).
+    env: { MIN_FREE_DISK_GB: "0" },
   },
 });

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { JOB_OPTIONS, PROFILES, QUEUES } from "@digestor/core";
+import { FIND_MORE_USD, JOB_OPTIONS, PROFILES, QUEUES } from "@digestor/core";
 import { failFindMore, getCurrentAnalysis, getFindMore, getTranscript, requestFindMore } from "@digestor/core/server";
 import { focusOptions } from "@/lib/briefingData";
 import { loadSessionFor } from "@/lib/access";
@@ -10,6 +10,7 @@ import { loadNames } from "@/lib/namesServer";
 import { QUEUE_FAILED, readySession } from "@/lib/personal";
 import { asProfile } from "@/lib/preview";
 import { getServer } from "@/lib/server";
+import { withCharge } from "@/lib/spend";
 
 const BodySchema = z.object({ personId: z.string().uuid() }).strict();
 const RUNNING = "Already looking for more moments with this person.";
@@ -36,7 +37,8 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
 /**
  * POST /api/sessions/[id]/find-more — `{ personId }`: looks for more moments with that person in the current analysis
  * (one paid text call in the worker). 202 `{ status: "pending" }`; 409 while one is pending or running. The request is
- * claimed in the database first, then sent; a failed send marks the row failed.
+ * claimed in the database first, then sent; a failed send marks the row failed. Paid; a request that starts nothing
+ * (409, a failed send) gives the charge back.
  */
 export async function POST(request: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> {
   const who = await requireUser(request);
@@ -65,14 +67,16 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     return errorResponse(404, NO_PERSON);
   }
 
-  const row = await requestFindMore(db, { ownerId: who.user.id, analysisId: bundle.version.id, personId: parsed.data.personId });
-  if (!row) return errorResponse(409, RUNNING);
-  try {
-    await boss.send(QUEUES.findMore, { requestId: row.id }, JOB_OPTIONS);
-  } catch (err) {
-    console.error("find-more: enqueue failed", err);
-    await failFindMore(db, row.id, QUEUE_FAILED).catch((e: unknown) => console.error("find-more: rollback failed", e));
-    return errorResponse(503, QUEUE_FAILED);
-  }
-  return Response.json({ status: "pending" }, { status: 202 });
+  return withCharge(db, who.user, { action: "find_more", usd: FIND_MORE_USD, sessionId: id, ref: parsed.data.personId }, async () => {
+    const row = await requestFindMore(db, { ownerId: who.user.id, analysisId: bundle.version.id, personId: parsed.data.personId });
+    if (!row) return errorResponse(409, RUNNING);
+    try {
+      await boss.send(QUEUES.findMore, { requestId: row.id }, JOB_OPTIONS);
+    } catch (err) {
+      console.error("find-more: enqueue failed", err);
+      await failFindMore(db, row.id, QUEUE_FAILED).catch((e: unknown) => console.error("find-more: rollback failed", e));
+      return errorResponse(503, QUEUE_FAILED);
+    }
+    return Response.json({ status: "pending" }, { status: 202 });
+  });
 }

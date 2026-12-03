@@ -15,8 +15,10 @@ import {
 import { ApprovalCard } from "./ApprovalCard";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { creditLeftText } from "@/lib/cost";
 import { errorMessage } from "@/lib/http";
 import { t } from "@/lib/i18n";
+import { useCreditLeft } from "@/lib/useCreditLeft";
 import { Busy, Spinner } from "@/components/ui/spinner";
 
 const MAX_QUESTION = 500;
@@ -73,6 +75,7 @@ export function AskThread({ sessionId, language, hasVideo, videoRemoved, example
   const [loadError, setLoadError] = useState(false);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  const credit = useCreditLeft(active);
   const [sendError, setSendError] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ ms: number; n: number } | null>(null);
   /** Client-side only: chips whose change was undone, by `<messageId>:<index>`. */
@@ -194,6 +197,7 @@ export function AskThread({ sessionId, language, hasVideo, videoRemoved, example
       setSendError(err instanceof Error && err.message ? err.message : t("ask.sendFailed"));
     } finally {
       setSending(false);
+      credit.refresh();
     }
   }
 
@@ -477,8 +481,8 @@ export function AskThread({ sessionId, language, hasVideo, videoRemoved, example
           {count >= COUNTER_FROM ? (
             <span className={tooLong ? "font-semibold text-red-700" : undefined}>{t("ask.counter", { n: count, max: MAX_QUESTION })}</span>
           ) : (
-            // The pay hint: each question is a paid AI call (an estimate; rates in core cost.ts).
-            t("cost.askQuestion")
+            // The pay hint: each question is a paid AI call (an estimate; rates in core cost.ts), and the credit left (not for admins).
+            credit.creditUsd === null ? t("cost.askQuestion") : `${t("cost.askQuestion")} ${creditLeftText(credit.creditUsd)}`
           )}
         </p>
         <Button type="submit" size="sm" disabled={!canSend} className="bg-brand text-white hover:brightness-90 active:brightness-[0.82]">

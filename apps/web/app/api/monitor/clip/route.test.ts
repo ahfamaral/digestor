@@ -3,12 +3,14 @@ import { JOB_OPTIONS, QUEUES } from "@digestor/core";
 import {
   getSession, getSessionRecord, replaceSessionSpeechVideos, replaceSpeechWindow, sessions, speechesInRange, upsertMembers, upsertSessions,
 } from "@digestor/core/server";
-import { createHarness, type Harness } from "@/test/harness";
+import { setUserForTests } from "@/lib/currentUser";
+import { createHarness, TEST_UPLOADER, type Harness } from "@/test/harness";
 import { POST } from "./route";
 
 let h: Harness;
 beforeAll(() => {
   h = createHarness();
+  setUserForTests(TEST_UPLOADER); // these tests start many videos: no processing limit
 });
 afterAll(() => h.cleanup());
 afterEach(() => {

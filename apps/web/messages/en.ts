@@ -243,6 +243,8 @@ export const en = {
     uploadUnknown: "Transcription and AI analysis will be paid. This browser couldn't read the file's length.",
     uploadRate: "That is {rate} per hour of video; the Processing screen shows the estimate once the length is known. This is an estimate, not a bill.",
     uploadGoal: "Ask will then start on your goal: {cost} more.",
+    reservation: "We hold up to ${amount} and give back what isn't used.",
+    left: "· ${amount} left",
     uploadAction: "Continue",
     processing: "Estimated cost: {cost} for {length} of video (transcription and AI analysis).",
     reanalyze: "Estimated cost: {cost} (AI analysis only; the transcript is reused). This is an estimate.",

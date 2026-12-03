@@ -1,10 +1,11 @@
 import { z } from "zod";
-import { JOB_OPTIONS, QUEUES } from "@digestor/core";
+import { JOB_OPTIONS, LIBRARY_ASK_USD_PER_QUESTION, QUEUES } from "@digestor/core";
 import { addLibraryQuestion, deleteLibraryAskMessages, existingSessionIds, listLibraryAskMessages } from "@digestor/core/server";
 import { requireUser } from "@/lib/currentUser";
 import { errorResponse } from "@/lib/http";
 import { QUEUE_FAILED } from "@/lib/personal";
 import { getServer } from "@/lib/server";
+import { withCharge } from "@/lib/spend";
 
 const BodySchema = z.object({ question: z.string().trim().min(1).max(500) }).strict();
 
@@ -26,7 +27,7 @@ export async function GET(request: Request): Promise<Response> {
  * POST /api/library-ask — `{ question }` (1–500 chars). Stores the question and its `pending` answer (which points at
  * it, so two questions sent at once never swap answers), and queues
  * `ask.library`. Read-only, so nothing else is checked here: the worker answers when no video can be searched. A
- * failed enqueue removes both rows.
+ * failed enqueue removes both rows. Paid per question; a question that isn't started gives the charge back.
  */
 export async function POST(request: Request): Promise<Response> {
   const who = await requireUser(request);
@@ -41,13 +42,15 @@ export async function POST(request: Request): Promise<Response> {
   if (!parsed.success) return errorResponse(400, "Ask a question of 1 to 500 characters.");
 
   const { db, boss } = getServer();
-  const { question, answer: pending } = await addLibraryQuestion(db, who.user.id, parsed.data.question);
-  try {
-    await boss.send(QUEUES.askLibrary, { messageId: pending.id }, { ...JOB_OPTIONS, singletonKey: pending.id });
-  } catch (err) {
-    console.error("library-ask: enqueue failed", err);
-    await deleteLibraryAskMessages(db, [question.id, pending.id]).catch((e: unknown) => console.error("library-ask: rollback failed", e));
-    return errorResponse(503, QUEUE_FAILED);
-  }
-  return Response.json({ question, answer: pending }, { status: 202 });
+  return withCharge(db, who.user, { action: "library_ask", usd: LIBRARY_ASK_USD_PER_QUESTION }, async () => {
+    const { question, answer: pending } = await addLibraryQuestion(db, who.user.id, parsed.data.question);
+    try {
+      await boss.send(QUEUES.askLibrary, { messageId: pending.id }, { ...JOB_OPTIONS, singletonKey: pending.id });
+    } catch (err) {
+      console.error("library-ask: enqueue failed", err);
+      await deleteLibraryAskMessages(db, [question.id, pending.id]).catch((e: unknown) => console.error("library-ask: rollback failed", e));
+      return errorResponse(503, QUEUE_FAILED);
+    }
+    return Response.json({ question, answer: pending }, { status: 202 });
+  });
 }

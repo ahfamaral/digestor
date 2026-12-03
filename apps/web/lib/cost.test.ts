@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { sessionSpending } from "@digestor/core";
-import { aboutUsd, packageCostUsd, readInCostText, recordedUsd, spendingLines, spentSoFarText, uploadGoalCostText } from "./cost";
+import { aboutUsd, creditLeftText, packageCostUsd, readInCostText, recordedUsd, reservationNote, spendingLines, spentSoFarText, uploadGoalCostText } from "./cost";
 
 describe("cost labels", () => {
   it("says 'about' for estimates and 'under $0.01' for tiny ones", () => {
@@ -62,5 +62,24 @@ describe("uploadGoalCostText", () => {
   it("names the Ask cost once, without 'about about'", () => {
     expect(uploadGoalCostText("The heated exchanges")).toBe("Ask will then start on your goal: about $0.01 more.");
     expect(uploadGoalCostText("   ")).toBeNull();
+  });
+});
+
+describe("reservationNote", () => {
+  it("says what is held when the reservation is above the estimate (or the length is unknown)", () => {
+    expect(reservationNote(120, { captions: true, goal: true }, 0.05)).toBe("We hold up to $0.71 and give back what isn't used.");
+    expect(reservationNote(120, { captions: true, goal: false }, null)).toBe("We hold up to $0.70 and give back what isn't used.");
+  });
+  it("says nothing when the estimate already reaches the reservation", () => {
+    expect(reservationNote(120, { captions: true, goal: false }, 0.7)).toBeNull();
+    expect(reservationNote(120, { captions: true, goal: false }, 0.9)).toBeNull();
+  });
+});
+
+describe("creditLeftText", () => {
+  it("appends the credit left to a price line, rounded down", () => {
+    expect(creditLeftText(1.234)).toBe("· $1.23 left");
+    expect(creditLeftText(0.009)).toBe("· $0.00 left");
+    expect(creditLeftText(-0.5)).toBe("· $0.00 left");
   });
 });

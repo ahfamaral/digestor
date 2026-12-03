@@ -12,6 +12,7 @@ import { errorResponse } from "@/lib/http";
 import { isUuid } from "@/lib/ids";
 import { QUEUE_FAILED, VIDEO_REMOVED, readySession, sendMomentCheckQuietly, sessionIdOfMoment } from "@/lib/personal";
 import { getServer } from "@/lib/server";
+import { translationUsdForCard, withCharge } from "@/lib/spend";
 
 const BulkBodySchema = z.object({ decision: z.enum(["confirm", "dismiss"]) }).strict();
 const ApprovalBodySchema = z.union([
@@ -31,7 +32,9 @@ const BAD_EDIT = "Check the changes: times as hh:mm:ss with the end after the st
  * POST /api/ask-actions/[id]. A `bulk_selection` card takes `{ decision: "confirm" | "dismiss" }`; confirming applies
  * every selection at once. A `tool_approval` card (an Ask answer paused before a change) takes `{ decision: "approve"
  * | "reject" }` or `{ decision: "edit", edits: [{ id, args }] }`: the decision is stored with a compare-and-set from
- * `pending` (a second click or tab gets 409), then one `ask.resume` job continues the answer in the worker.
+ * `pending` (a second click or tab gets 409), then one `ask.resume` job continues the answer in the worker. Approve or
+ * Edit of a card that queues translated subtitle drafts is paid first (`translationUsdForCard`); a decision that isn't
+ * stored or sent gives it back. Reject and cards without such drafts are free.
  */
 export async function POST(request: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> {
   const who = await requireUser(request);
@@ -91,15 +94,20 @@ async function decideApproval(user: CurrentUser, raw: unknown, action: AskAction
     }
   }
 
-  if (!(await resolveToolApproval(db, action.id, resolution))) return errorResponse(409, NOT_PENDING);
-  try {
-    await boss.send(QUEUES.askResume, { actionId: action.id }, { ...JOB_OPTIONS, singletonKey: action.id });
-  } catch (err) {
-    console.error("ask-actions: enqueue failed", err);
-    await reopenToolApproval(db, action.id).catch((e: unknown) => console.error("ask-actions: reopening the card failed", e));
-    return errorResponse(503, QUEUE_FAILED);
-  }
-  return Response.json({ status: resolution.decision === "reject" ? "dismissed" : "confirmed" });
+  const decide = async (): Promise<Response> => {
+    if (!(await resolveToolApproval(db, action.id, resolution))) return errorResponse(409, NOT_PENDING);
+    try {
+      await boss.send(QUEUES.askResume, { actionId: action.id }, { ...JOB_OPTIONS, singletonKey: action.id });
+    } catch (err) {
+      console.error("ask-actions: enqueue failed", err);
+      await reopenToolApproval(db, action.id).catch((e: unknown) => console.error("ask-actions: reopening the card failed", e));
+      return errorResponse(503, QUEUE_FAILED);
+    }
+    return Response.json({ status: resolution.decision === "reject" ? "dismissed" : "confirmed" });
+  };
+  const usd = resolution.decision === "reject" ? 0 : await translationUsdForCard(db, action, resolution.edits);
+  if (usd <= 0) return decide();
+  return withCharge(db, user, { action: "subtitle_translation", usd, sessionId: session.id, ref: action.id }, decide);
 }
 
 async function decideBulk(user: CurrentUser, decision: "confirm" | "dismiss", action: AskAction, sessionId: string): Promise<Response> {

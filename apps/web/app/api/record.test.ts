@@ -2,7 +2,8 @@ import { readdirSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { QUEUES } from "@digestor/core";
 import { createSession, getSessionRecord, sessions, suggestRecordRow, updateSession } from "@digestor/core/server";
-import { createHarness, type Harness } from "@/test/harness";
+import { setUserForTests } from "@/lib/currentUser";
+import { createHarness, TEST_UPLOADER, type Harness } from "@/test/harness";
 import { seedReadySession } from "@/test/personalFixture";
 import { GET as getRecord, POST as postRecord } from "./sessions/[id]/record/route";
 import { POST as postYoutube } from "./sessions/youtube/route";
@@ -11,6 +12,7 @@ import { PUT as putUpload } from "./sessions/upload/route";
 let h: Harness;
 beforeAll(() => {
   h = createHarness();
+  setUserForTests(TEST_UPLOADER); // these tests start many videos: no processing limit
 });
 afterAll(() => h.cleanup());
 beforeEach(() => h.send.mockClear());

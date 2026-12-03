@@ -4,9 +4,9 @@ import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronRightIcon, UploadIcon, XIcon } from "lucide-react";
 import { WARNING_BOX, WarningIcon } from "@/components/WarningNote";
-import { PROCESSING_USD_PER_HOUR, SPOKEN_LANGUAGE_CODES, estimateCostUsd, isAudioExtension, isUploadExtension, parseYouTubeUrl } from "@digestor/core";
+import { ASK_USD_PER_QUESTION, PROCESSING_USD_PER_HOUR, SPOKEN_LANGUAGE_CODES, estimateCostUsd, isAudioExtension, isUploadExtension, parseYouTubeUrl } from "@digestor/core";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { aboutUsd, uploadGoalCostText } from "@/lib/cost";
+import { aboutUsd, reservationNote, uploadGoalCostText } from "@/lib/cost";
 import { HINT_MAX_CHARS } from "@/lib/hintInput";
 import { GOAL_MAX_CHARS } from "@/lib/goalInput";
 import { Badge } from "@/components/ui/badge";
@@ -117,7 +117,11 @@ function youtubeError(url: string): string | null {
   }
 }
 
-export function UploadForm() {
+/**
+ * `reserve`: a user with a credit balance (not an admin). A new video holds their longest allowed length from it, so the
+ * confirm adds what is held when that is more than the estimate.
+ */
+export function UploadForm({ reserve }: { reserve?: { maxVideoMinutes: number } } = {}) {
   const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
   const pickedRef = useRef<File | null>(null);
@@ -218,7 +222,10 @@ export function UploadForm() {
         };
 
   const goalCost = uploadGoalCostText(goal);
-  const confirmText = { ...baseConfirm, estimate: goalCost ? `${baseConfirm.estimate} ${goalCost}` : baseConfirm.estimate };
+  const captions = mode === "youtube" || !audioOnly;
+  const knownUsd = mode === "file" && meta ? estimateCostUsd(meta.durationMs, { captions }) + (goal.trim() ? ASK_USD_PER_QUESTION : 0) : null;
+  const held = reserve ? reservationNote(reserve.maxVideoMinutes, { captions, goal: goal.trim() !== "" }, knownUsd) : null;
+  const confirmText = { ...baseConfirm, estimate: [baseConfirm.estimate, goalCost, held].filter(Boolean).join(" ") };
 
   const estimate =
     mode === "file" && meta ? (

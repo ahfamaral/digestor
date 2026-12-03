@@ -1,11 +1,12 @@
 import { z } from "zod";
-import { JOB_OPTIONS, LANGUAGES, QUEUES } from "@digestor/core";
+import { JOB_OPTIONS, LANGUAGES, QUEUES, estimateTranslationUsd } from "@digestor/core";
 import { createTrack, deleteFailedTrack, deleteTrack, listTracks, type Db, type Track } from "@digestor/core/server";
 import { requireUser } from "@/lib/currentUser";
 import { errorResponse } from "@/lib/http";
 import { isUuid } from "@/lib/ids";
 import { QUEUE_FAILED, frozenError, readyClip } from "@/lib/personal";
 import { getServer } from "@/lib/server";
+import { withCharge } from "@/lib/spend";
 
 const BodySchema = z.object({ language: z.string().min(2).max(35), rebuild: z.literal(true).optional() }).strict();
 
@@ -29,6 +30,7 @@ async function createOrRetry(db: Db, clipId: string, language: string, rebuild: 
 /**
  * POST /api/clips/[id]/tracks — `{ language, rebuild? }`: starts a subtitle track (one per clip and language), or rebuilds a
  * failed or outdated one (with `rebuild`, a ready one too). 409 `VIDEO_REMOVED` once the session's video is removed (R30).
+ * A translated draft is paid (by the clip's length); a draft in the video's own language is free and never charged.
  */
 export async function POST(request: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> {
   const who = await requireUser(request);
@@ -55,17 +57,22 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
   const known = LANGUAGES.some((l) => l.code === language) || (session.language !== null && session.language === language);
   if (!known) return errorResponse(400, "That subtitle language isn't available.");
 
-  const track = await createOrRetry(db, id, language, parsed.data.rebuild === true);
-  if (track === "busy") return errorResponse(409, "The video with these subtitles is being made; rebuild them when it finishes.");
-  if (!track) return errorResponse(409, "This clip already has subtitles in that language.");
-  try {
-    await boss.send(QUEUES.prepareTrack, { trackId: track.id }, { ...JOB_OPTIONS, singletonKey: track.id });
-  } catch (err) {
-    console.error("tracks: enqueue failed", err);
-    await deleteTrack(db, track.id).catch((e: unknown) => console.error("tracks: rollback failed", e));
-    return errorResponse(503, QUEUE_FAILED);
-  }
-  return Response.json(track, { status: 201 });
+  const start = async (): Promise<Response> => {
+    const track = await createOrRetry(db, id, language, parsed.data.rebuild === true);
+    if (track === "busy") return errorResponse(409, "The video with these subtitles is being made; rebuild them when it finishes.");
+    if (!track) return errorResponse(409, "This clip already has subtitles in that language.");
+    try {
+      await boss.send(QUEUES.prepareTrack, { trackId: track.id }, { ...JOB_OPTIONS, singletonKey: track.id });
+    } catch (err) {
+      console.error("tracks: enqueue failed", err);
+      await deleteTrack(db, track.id).catch((e: unknown) => console.error("tracks: rollback failed", e));
+      return errorResponse(503, QUEUE_FAILED);
+    }
+    return Response.json(track, { status: 201 });
+  };
+  const usd = estimateTranslationUsd(found.clip.endMs - found.clip.startMs, language !== session.language);
+  if (usd <= 0) return start();
+  return withCharge(db, who.user, { action: "subtitle_translation", usd, sessionId: session.id, ref: id }, start);
 }
 
 /** GET /api/clips/[id]/tracks — `{ tracks }`: the clip's subtitle tracks (Prepare polls this while one is preparing). */

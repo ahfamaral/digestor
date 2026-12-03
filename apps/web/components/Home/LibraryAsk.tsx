@@ -10,8 +10,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { Busy, Spinner } from "@/components/ui/spinner";
 import { askPollMs, asToolCalls, isStalePending, verifyResult, type VerifyState } from "@/lib/askText";
 import { answerBlocks, glueCitationPunctuation, linkifyCitations, notSearchedSummary, type GluedPart } from "@/lib/libraryAskText";
+import { creditLeftText } from "@/lib/cost";
 import { errorMessage } from "@/lib/http";
 import { t } from "@/lib/i18n";
+import { useCreditLeft } from "@/lib/useCreditLeft";
 import { cn } from "@/lib/utils";
 
 const MAX_QUESTION = 500;
@@ -61,6 +63,7 @@ export function LibraryAsk() {
   const [loadError, setLoadError] = useState(false);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  const credit = useCreditLeft(open);
   const [sendError, setSendError] = useState<string | null>(null);
   // Set on each load (never during render: the button sits in the page's static shell, where Date.now() can't run).
   const [now, setNow] = useState(0);
@@ -140,6 +143,7 @@ export function LibraryAsk() {
       setSendError(err instanceof Error && err.message ? err.message : t("ask.sendFailed"));
     } finally {
       setSending(false);
+      credit.refresh();
     }
   }
 
@@ -207,8 +211,8 @@ export function LibraryAsk() {
                 {count >= COUNTER_FROM ? (
                   <span className={tooLong ? "font-semibold text-red-700" : undefined}>{t("ask.counter", { n: count, max: MAX_QUESTION })}</span>
                 ) : (
-                  // The pay hint: each question is a paid AI call (an estimate; rates in core cost.ts).
-                  t("cost.libraryQuestion")
+                  // The pay hint: each question is a paid AI call (an estimate; rates in core cost.ts), and the credit left (not for admins).
+                  credit.creditUsd === null ? t("cost.libraryQuestion") : `${t("cost.libraryQuestion")} ${creditLeftText(credit.creditUsd)}`
                 )}
               </p>
               <Button type="submit" size="sm" disabled={!canSend} className="bg-brand text-white hover:brightness-90 active:brightness-[0.82]">

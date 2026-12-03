@@ -1,13 +1,15 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { JOB_OPTIONS, QUEUES } from "@digestor/core";
 import { getSession, sessions } from "@digestor/core/server";
-import { createHarness, type Harness } from "@/test/harness";
+import { setUserForTests } from "@/lib/currentUser";
+import { createHarness, TEST_UPLOADER, type Harness } from "@/test/harness";
 import { t } from "@/lib/i18n";
 import { POST } from "./route";
 
 let h: Harness;
 beforeAll(() => {
   h = createHarness();
+  setUserForTests(TEST_UPLOADER); // these tests start many videos: no processing limit
 });
 afterAll(() => h.cleanup());
 afterEach(() => h.send.mockClear());

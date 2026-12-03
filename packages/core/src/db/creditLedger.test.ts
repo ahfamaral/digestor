@@ -3,7 +3,7 @@ import pg from "pg";
 import { eq } from "drizzle-orm";
 import { createDb, type Db } from "./client.ts";
 import { createUser, setUserStatus } from "./accounts.ts";
-import { createSession, deleteSession } from "./repo.ts";
+import { createSession, deleteSession, setStage } from "./repo.ts";
 import { creditEntries } from "./schema.ts";
 import {
   EARLY_FAIL_STAGES, adjustCredit, charge, creditBalance, creditSummary, grantCredit, refundCharge, refundReservation,
@@ -75,6 +75,68 @@ describe("charge", () => {
     await deleteSession(db, s.id);
     expect(await db.select().from(creditEntries).where(eq(creditEntries.sessionId, s.id))).toHaveLength(1);
     expect(await creditBalance(db, a)).toBe(0.7);
+  });
+});
+
+describe("charge with a processing limit (maxConcurrent)", () => {
+  const video = (userId: string, sessionId: string, action: "upload" | "youtube" | "clip_speech" = "upload") =>
+    charge(db, { userId, action, usd: 0.3, sessionId, maxConcurrent: 1 });
+  const freshId = () => crypto.randomUUID();
+
+  it("counts the user's processing sessions: at the limit it refuses with 'concurrency' and writes nothing", async () => {
+    const a = await approved(5);
+    const s = await createSession(db, { ownerId: a, title: "busy", source: "upload" });
+    await setStage(db, s.id, "transcribing", 10);
+    expect(await video(a, freshId())).toEqual({ ok: false, reason: "concurrency", balanceUsd: 5 });
+    expect(await db.select().from(creditEntries).where(eq(creditEntries.kind, "charge"))).toHaveLength(0);
+    await setStage(db, s.id, "awaiting_context", 55); // waiting for the journalist doesn't count
+    expect((await video(a, freshId())).ok).toBe(true);
+  });
+
+  it("counts a reservation whose session row doesn't exist yet (an upload still streaming), for every new-video action", async () => {
+    for (const action of ["upload", "youtube", "clip_speech"] as const) {
+      const a = await approved(5);
+      expect((await video(a, freshId(), action)).ok).toBe(true);
+      expect(await video(a, freshId(), "youtube")).toMatchObject({ ok: false, reason: "concurrency" });
+    }
+  });
+
+  it("a fully refunded reservation (a start that failed) no longer counts", async () => {
+    const a = await approved(5);
+    const first = await video(a, freshId());
+    await refundCharge(db, (first as { entryId: string }).entryId, "not started");
+    expect((await video(a, freshId())).ok).toBe(true);
+  });
+
+  it("once the session row exists it counts by its stage, not twice", async () => {
+    const a = await approved(5);
+    const id = freshId();
+    expect((await charge(db, { userId: a, action: "upload", usd: 0.3, sessionId: id, maxConcurrent: 2 })).ok).toBe(true);
+    await createSession(db, { id, ownerId: a, title: "T", source: "upload" });
+    expect((await charge(db, { userId: a, action: "upload", usd: 0.3, sessionId: freshId(), maxConcurrent: 2 })).ok).toBe(true);
+    expect(await charge(db, { userId: a, action: "upload", usd: 0.3, sessionId: freshId(), maxConcurrent: 2 })).toMatchObject({ reason: "concurrency" });
+  });
+
+  it("concurrent new videos at a limit of 1: exactly one is charged", async () => {
+    const a = await approved(5);
+    const results = await Promise.all(Array.from({ length: 4 }, () => video(a, freshId())));
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect(results.filter((r) => !r.ok && r.reason === "concurrency")).toHaveLength(3);
+    expect(await creditBalance(db, a)).toBeCloseTo(4.7, 6);
+  });
+
+  it("status comes first: a suspended user at the limit is told they are paused; the admin has a limit too", async () => {
+    const a = await approved(5);
+    await video(a, freshId());
+    await setUserStatus(db, a, "suspended", "owner");
+    expect(await video(a, freshId())).toMatchObject({ ok: false, reason: "suspended" });
+    expect((await charge(db, { userId: "owner", action: "upload", usd: 0.3, sessionId: freshId(), maxConcurrent: 0 }))).toMatchObject({ reason: "concurrency" });
+  });
+
+  it("without maxConcurrent nothing is counted (paid actions on an existing video)", async () => {
+    const a = await approved(5);
+    await video(a, freshId());
+    expect((await charge(db, { userId: a, action: "ask", usd: 0.01 })).ok).toBe(true);
   });
 });
 

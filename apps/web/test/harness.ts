@@ -4,8 +4,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { vi } from "vitest";
 import { LocalStorage, createDb, type Db } from "@digestor/core/server";
-import { TEST_OWNER, setUserForTests } from "@/lib/currentUser";
+import { TEST_OWNER, setUserForTests, type CurrentUser } from "@/lib/currentUser";
 import { setServerForTests } from "@/lib/server";
+
+/**
+ * `TEST_OWNER` without the processing limit, for route tests that start many videos (the worker never runs here, so
+ * every new session stays processing); the limit itself is tested in spending.test.ts.
+ */
+export const TEST_UPLOADER: CurrentUser = { ...TEST_OWNER, maxConcurrent: 1_000_000 };
 
 export interface Harness {
   db: Db;

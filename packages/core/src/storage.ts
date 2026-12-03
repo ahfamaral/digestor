@@ -40,6 +40,11 @@ export class LocalStorage {
     this.root = path.resolve(rootDir);
   }
 
+  /** The absolute folder every key lives under (the data disk the disk guard checks). */
+  get rootDir(): string {
+    return this.root;
+  }
+
   key(sessionId: string, file: string): string {
     assertSafe(sessionId, false);
     assertSafe(file, true);

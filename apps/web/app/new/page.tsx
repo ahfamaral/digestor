@@ -30,7 +30,9 @@ export default function NewVideoPage() {
 async function Form() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
-  if (user.status === "approved") return <UploadForm />;
+  // Admins are never refused for credit, so only other users are told what a new video holds from it.
+  const reserve = user.role === "admin" ? undefined : { maxVideoMinutes: user.maxVideoMinutes };
+  if (user.status === "approved") return <UploadForm reserve={reserve} />;
   return (
     <>
       <p role="status" className="mb-5 rounded-xl border border-border bg-white p-4 text-sm">

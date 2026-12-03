@@ -1,6 +1,6 @@
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "./client.ts";
-import { creditEntries, users, type Stage } from "./schema.ts";
+import { creditEntries, sessions, users, type Stage } from "./schema.ts";
 
 /** What a charge pays for. The worker never charges: the web app does, before it sends a job. */
 export type CreditAction =
@@ -16,7 +16,7 @@ export type CreditAction =
 
 export type ChargeResult =
   | { ok: true; entryId: string }
-  | { ok: false; reason: "pending" | "suspended" | "credit"; balanceUsd: number };
+  | { ok: false; reason: "pending" | "suspended" | "concurrency" | "credit"; balanceUsd: number };
 
 /** A session that fails in one of these stages never reached transcription: its reservation is refunded in full. */
 export const EARLY_FAIL_STAGES: Stage[] = ["uploaded", "downloading", "preparing"];
@@ -24,7 +24,40 @@ export const EARLY_FAIL_STAGES: Stage[] = ["uploaded", "downloading", "preparing
 /** The charge made when a video is accepted (reserved for its longest allowed length, settled on the real one). */
 const RESERVATION_ACTIONS: CreditAction[] = ["upload", "youtube"];
 
+/** The charges that start a new video: each one is a video processing until its session row says otherwise. */
+const NEW_VIDEO_ACTIONS: CreditAction[] = ["upload", "youtube", "clip_speech"];
+/**
+ * How long a new video's charge may wait for its session row (an upload streams before the row is written). Older
+ * charges without a row are orphans (a session deleted before it settled) and stop counting, so they can't block a user.
+ */
+const IN_FLIGHT_HOURS = 6;
+const PROCESSING_EXCLUDED: Stage[] = ["ready", "failed", "awaiting_context"];
+
 const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
+
+/**
+ * The user's videos processing, read under their credit lock: sessions in a stage before `ready` (not `failed`, not
+ * `awaiting_context`), plus new-video charges not fully refunded whose session row doesn't exist yet (in flight).
+ */
+async function videosInFlight(tx: Pick<Db, "execute">, userId: string): Promise<number> {
+  const res = await tx.execute(sql`
+    select
+      (select count(*)::int from ${sessions}
+        where ${sessions.ownerId} = ${userId}
+          and ${sessions.stage} not in (${sql.join(PROCESSING_EXCLUDED.map((x) => sql`${x}`), sql`, `)}))
+      +
+      (select count(*)::int from ${creditEntries} c
+        where c.user_id = ${userId}
+          and c.kind = 'charge'
+          and c.action in (${sql.join(NEW_VIDEO_ACTIONS.map((x) => sql`${x}`), sql`, `)})
+          and c.session_id is not null
+          and c.created_at > now() - make_interval(hours => ${IN_FLIGHT_HOURS})
+          and not exists (select 1 from ${sessions} s where s.id = c.session_id)
+          and coalesce((select sum(r.amount_usd) from ${creditEntries} r where r.kind = 'refund' and r.ref = c.id::text), 0) < -c.amount_usd)
+      as n`);
+  const rows = (res as unknown as { rows: { n: number | string }[] }).rows;
+  return Number(rows[0]?.n ?? 0);
+}
 
 // Amounts are stored signed: grants and refunds positive, charges negative; the balance is the sum.
 const lockUser = (tx: Pick<Db, "execute">, userId: string) =>
@@ -39,12 +72,21 @@ export async function creditBalance(db: Pick<Db, "select">, userId: string): Pro
 }
 
 /**
- * Charge a user. One transaction under the user's credit lock, so concurrent charges can never overdraw. Admins are
- * never refused but their charges are recorded. `usd <= 0` records nothing.
+ * Charge a user. One transaction under the user's credit lock, so concurrent charges can never overdraw. Order: status
+ * (pending, suspended), then the processing limit when `maxConcurrent` is given, then credit. Admins are never refused
+ * for status or credit (their charges are recorded), but have a processing limit too. `usd <= 0` records nothing.
  */
 export async function charge(
   db: Db,
-  a: { userId: string; action: CreditAction; usd: number; sessionId?: string | null; ref?: string | null },
+  a: {
+    userId: string;
+    action: CreditAction;
+    usd: number;
+    sessionId?: string | null;
+    ref?: string | null;
+    /** A new video: refuse with `concurrency` when the user already has this many videos processing (see `videosInFlight`). */
+    maxConcurrent?: number;
+  },
 ): Promise<ChargeResult> {
   // A NaN or infinite amount is a bug in the caller's estimate: never let it pass as "free".
   if (!Number.isFinite(a.usd)) throw new Error(`charge: amount is not a finite number (${a.usd})`);
@@ -57,7 +99,13 @@ export async function charge(
     if (user.role !== "admin") {
       if (user.status === "pending") return { ok: false as const, reason: "pending" as const, balanceUsd };
       if (user.status !== "approved") return { ok: false as const, reason: "suspended" as const, balanceUsd };
-      if (a.usd > 0 && round6(balanceUsd - a.usd) < 0) return { ok: false as const, reason: "credit" as const, balanceUsd };
+    }
+    // The processing limit, for a new video: counted under the same lock, so two starts at once can't both pass. Admins too.
+    if (a.maxConcurrent !== undefined && (await videosInFlight(tx, a.userId)) >= a.maxConcurrent) {
+      return { ok: false as const, reason: "concurrency" as const, balanceUsd };
+    }
+    if (user.role !== "admin" && a.usd > 0 && round6(balanceUsd - a.usd) < 0) {
+      return { ok: false as const, reason: "credit" as const, balanceUsd };
     }
     if (!(a.usd > 0)) return { ok: true as const, entryId: "" };
     const [row] = await tx

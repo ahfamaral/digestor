@@ -1,11 +1,12 @@
 import { z } from "zod";
-import { JOB_OPTIONS, LANGUAGES, QUEUES } from "@digestor/core";
+import { BRIEFING_TRANSLATION_USD, JOB_OPTIONS, LANGUAGES, QUEUES } from "@digestor/core";
 import { deletePendingTranslation, getAnalysisVersion, getTranslation, requestTranslation } from "@digestor/core/server";
 import { loadSessionFor, sessionIdOf, type AccessMode } from "@/lib/access";
 import { requireUser, type CurrentUser } from "@/lib/currentUser";
 import { errorResponse } from "@/lib/http";
 import { QUEUE_FAILED } from "@/lib/personal";
 import { getServer } from "@/lib/server";
+import { uncharged, withCharge } from "@/lib/spend";
 
 const BodySchema = z.object({ language: z.string() }).strict();
 const isOffered = (code: string) => LANGUAGES.some((l) => l.code === code);
@@ -36,7 +37,10 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
   });
 }
 
-/** POST /api/analyses/[id]/translations — `{ language }`: returns a finished translation (200) or queues one (202). */
+/**
+ * POST /api/analyses/[id]/translations — `{ language }`: returns a finished translation (200, free) or queues one (202,
+ * paid). A request that finds one already pending (or just finished) starts nothing and gives the charge back.
+ */
 export async function POST(request: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> {
   const who = await requireUser(request);
   if ("error" in who) return who.error;
@@ -59,19 +63,21 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
   const existing = await getTranslation(db, id, language, "briefing");
   if (existing?.status === "ready") return Response.json({ status: "ready", content: existing.content });
 
-  // Claim first, then send: a second request while one is pending (a double click, another tab) sends nothing, and
-  // never rolls back the first request's row. A pending row whose job died is failed by the sweep, then claimable again.
-  if (!(await requestTranslation(db, id, language, "briefing"))) {
-    const now = await getTranslation(db, id, language, "briefing");
-    if (now?.status === "ready") return Response.json({ status: "ready", content: now.content });
+  return withCharge(db, who.user, { action: "briefing_translation", usd: BRIEFING_TRANSLATION_USD, sessionId: version.sessionId, ref: id }, async () => {
+    // Claim first, then send: a second request while one is pending (a double click, another tab) sends nothing, and
+    // never rolls back the first request's row. A pending row whose job died is failed by the sweep, then claimable again.
+    if (!(await requestTranslation(db, id, language, "briefing"))) {
+      const now = await getTranslation(db, id, language, "briefing");
+      if (now?.status === "ready") return uncharged(Response.json({ status: "ready", content: now.content }));
+      return uncharged(Response.json({ status: "pending" }, { status: 202 }));
+    }
+    try {
+      await boss.send(QUEUES.translateBriefing, { analysisId: id, language }, JOB_OPTIONS);
+    } catch (err) {
+      console.error("translations: enqueue failed", err);
+      await deletePendingTranslation(db, id, language, "briefing").catch((e: unknown) => console.error("translations: rollback failed", e));
+      return errorResponse(503, QUEUE_FAILED);
+    }
     return Response.json({ status: "pending" }, { status: 202 });
-  }
-  try {
-    await boss.send(QUEUES.translateBriefing, { analysisId: id, language }, JOB_OPTIONS);
-  } catch (err) {
-    console.error("translations: enqueue failed", err);
-    await deletePendingTranslation(db, id, language, "briefing").catch((e: unknown) => console.error("translations: rollback failed", e));
-    return errorResponse(503, QUEUE_FAILED);
-  }
-  return Response.json({ status: "pending" }, { status: 202 });
+  });
 }
