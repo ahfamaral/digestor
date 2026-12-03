@@ -273,7 +273,7 @@ try {
   ff(["-i", `${dir}/original.mp4`, "-c", "copy", `${dir}/proxy.mp4`]);
 
   const title = stage === "ready" ? "Mayor interview (seeded)" : "Demo interview (seeded)";
-  await createSession(db, { id, title, source: "upload", originalKey: `${id}/original.mp4` });
+  await createSession(db, { ownerId: "owner", id, title, source: "upload", originalKey: `${id}/original.mp4` });
   await updateSession(db, id, { proxyKey: `${id}/proxy.mp4`, durationMs, language: "en", profile: suggest ? "parliament" : "interview" });
   await saveTranscript(db, id, transcript);
   await saveContextCard(db, id, buildCard(stage === "awaiting_context", sentences[2]!.startMs), 1);

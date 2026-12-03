@@ -453,7 +453,7 @@ describe("problem reports", () => {
     ]) expect((await postReport(req(body))).status).toBe(400);
     const gone = await postReport(req({ sessionId: "00000000-0000-4000-8000-000000000000", targetKind: "moment", targetId: "x" }));
     expect(gone.status).toBe(404);
-    const s = await createSession(h.db, { title: "x", source: "upload" });
+    const s = await createSession(h.db, { ownerId: "owner", title: "x", source: "upload" });
     expect((await postReport(req({ sessionId: s.id, targetKind: "clip", targetId: "x" }))).status).toBe(201);
   });
 });

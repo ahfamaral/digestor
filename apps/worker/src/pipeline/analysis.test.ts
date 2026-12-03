@@ -83,7 +83,7 @@ afterAll(async () => {
 
 /** A session at the end of the context step (stage `indexing`), with transcript and card but no video work needed. */
 async function seed() {
-  const s = await createSession(db, { title: "Seeded", source: "upload" });
+  const s = await createSession(db, { ownerId: "owner", title: "Seeded", source: "upload" });
   await updateSession(db, s.id, { proxyKey: `${s.id}/proxy.mp4`, durationMs: 600_000, language: "en", profile: "interview" });
   await saveTranscript(db, s.id, transcript);
   await saveContextCard(db, s.id, card, 1);

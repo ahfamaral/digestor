@@ -1,6 +1,7 @@
 import { z } from "zod";
-import { JOB_OPTIONS, OWNER_ID, QUEUES } from "@digestor/core";
+import { JOB_OPTIONS, QUEUES } from "@digestor/core";
 import { addLibraryQuestion, deleteLibraryAskMessages, existingSessionIds, listLibraryAskMessages } from "@digestor/core/server";
+import { requireUser } from "@/lib/currentUser";
 import { errorResponse } from "@/lib/http";
 import { QUEUE_FAILED } from "@/lib/personal";
 import { getServer } from "@/lib/server";
@@ -8,12 +9,14 @@ import { getServer } from "@/lib/server";
 const BodySchema = z.object({ question: z.string().trim().min(1).max(500) }).strict();
 
 /**
- * GET /api/library-ask — the owner's Ask-across-videos conversation, oldest first, and `live`: the sessions its answers
+ * GET /api/library-ask — the signed-in user's Ask-across-videos conversation, oldest first, and `live`: the sessions its answers
  * cite or list as not searched that still exist (one deleted since renders as plain text).
  */
-export async function GET(): Promise<Response> {
+export async function GET(request: Request): Promise<Response> {
+  const who = await requireUser(request);
+  if ("error" in who) return who.error;
   const { db } = getServer();
-  const messages = await listLibraryAskMessages(db, OWNER_ID);
+  const messages = await listLibraryAskMessages(db, who.user.id);
   const cited = [...new Set(messages.flatMap((m) => [...(m.sources ?? []), ...(m.notSearched?.videos ?? [])].map((s) => s.sessionId)))];
   const live = await existingSessionIds(db, cited);
   return Response.json({ messages, live: cited.filter((id) => live.has(id)) });
@@ -26,6 +29,8 @@ export async function GET(): Promise<Response> {
  * failed enqueue removes both rows.
  */
 export async function POST(request: Request): Promise<Response> {
+  const who = await requireUser(request);
+  if ("error" in who) return who.error;
   let raw: unknown;
   try {
     raw = await request.json();
@@ -36,7 +41,7 @@ export async function POST(request: Request): Promise<Response> {
   if (!parsed.success) return errorResponse(400, "Ask a question of 1 to 500 characters.");
 
   const { db, boss } = getServer();
-  const { question, answer: pending } = await addLibraryQuestion(db, OWNER_ID, parsed.data.question);
+  const { question, answer: pending } = await addLibraryQuestion(db, who.user.id, parsed.data.question);
   try {
     await boss.send(QUEUES.askLibrary, { messageId: pending.id }, { ...JOB_OPTIONS, singletonKey: pending.id });
   } catch (err) {

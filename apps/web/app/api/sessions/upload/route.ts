@@ -67,7 +67,7 @@ export async function PUT(req: Request): Promise<Response> {
 
   const hint = note.hint;
   try {
-    await createSession(db, { id: sessionId, title: filename.slice(0, dot), source: "upload", originalKey, hint, goal: goalInput.goal, audioOnlyAck: audioOnly, languageOverride: language.code });
+    await createSession(db, { id: sessionId, ownerId: who.user.id, title: filename.slice(0, dot), source: "upload", originalKey, hint, goal: goalInput.goal, audioOnlyAck: audioOnly, languageOverride: language.code });
     // The session row has to exist before its record can be linked (foreign key), so a link failure can't stop the session
     // from starting: log it and go on. The record stays optional: it can be linked from Who's who at any time.
     if (record.ref) {

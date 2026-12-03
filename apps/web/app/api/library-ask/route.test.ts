@@ -36,7 +36,7 @@ describe("/api/library-ask", () => {
   });
 
   it("GET lists the conversation and which cited sessions still exist", async () => {
-    const s = await createSession(h.db, { title: "Debate", source: "upload" });
+    const s = await createSession(h.db, { ownerId: "owner", title: "Debate", source: "upload" });
     const gone = "00000000-0000-4000-8000-000000000001";
     await addLibraryAskMessage(h.db, { ownerId: OWNER_ID, role: "user", text: "Q?" });
     const a = await addLibraryAskMessage(h.db, { ownerId: OWNER_ID, role: "assistant", text: "", status: "pending" });
@@ -45,14 +45,14 @@ describe("/api/library-ask", () => {
       sources: [{ label: "S1", sessionId: s.id, title: "Debate" }, { label: "S2", sessionId: gone, title: "Deleted video" }],
       status: "done",
     });
-    const body = await (await GET()).json();
+    const body = await (await GET(new Request("http://localhost/api/library-ask"))).json();
     expect(body.messages.map((m: { role: string }) => m.role)).toEqual(["user", "assistant"]);
     expect(body.messages[1].sources).toHaveLength(2);
     expect(body.live).toEqual([s.id]);
   });
 
   it("GET returns an answer's videos not searched, and counts them as live while they exist", async () => {
-    const waiting = await createSession(h.db, { title: "Waiting", source: "upload" });
+    const waiting = await createSession(h.db, { ownerId: "owner", title: "Waiting", source: "upload" });
     const gone = "00000000-0000-4000-8000-000000000002";
     await addLibraryAskMessage(h.db, { ownerId: OWNER_ID, role: "user", text: "Q?" });
     const a = await addLibraryAskMessage(h.db, { ownerId: OWNER_ID, role: "assistant", text: "", status: "pending" });
@@ -64,7 +64,7 @@ describe("/api/library-ask", () => {
       ],
     };
     await finishLibraryAskMessage(h.db, a.id, { text: "Nothing.", status: "done", notSearched });
-    const body = await (await GET()).json();
+    const body = await (await GET(new Request("http://localhost/api/library-ask"))).json();
     expect(body.messages[1].notSearched).toEqual(notSearched);
     expect(body.live).toEqual([waiting.id]);
   });

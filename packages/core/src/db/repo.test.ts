@@ -21,13 +21,13 @@ beforeEach(async () => {
   const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
   await pool.query("TRUNCATE sessions, transcripts, context_cards RESTART IDENTITY CASCADE");
   await pool.end();
-  s = await createSession(db, { title: "T", source: "upload", hint: "h" });
+  s = await createSession(db, { ownerId: "owner", title: "T", source: "upload", hint: "h" });
 });
 
 describe("sessions", () => {
   it("createSession stores the goal, null when not given", async () => {
     expect(s.goal).toBeNull();
-    const g = await createSession(db, { title: "G", source: "upload", goal: "Three clips on climate" });
+    const g = await createSession(db, { ownerId: "owner", title: "G", source: "upload", goal: "Three clips on climate" });
     expect(g.goal).toBe("Three clips on climate");
   });
 
@@ -42,7 +42,7 @@ describe("sessions", () => {
 
   it("creates with a caller-chosen id (upload saves the file before the row exists)", async () => {
     const id = "22222222-2222-4222-8222-222222222222";
-    const row = await createSession(db, { id, title: "U", source: "upload", originalKey: `${id}/original.mp4` });
+    const row = await createSession(db, { ownerId: "owner", id, title: "U", source: "upload", originalKey: `${id}/original.mp4` });
     expect(row).toMatchObject({ id, originalKey: `${id}/original.mp4` });
   });
 
@@ -81,8 +81,8 @@ describe("transitionStage", () => {
 describe("listSessionSummaries", () => {
   const at = (n: number) => new Date(Date.UTC(2026, 0, n));
   it("orders by latest activity (session or clip) and counts only done live clips", async () => {
-    const a = await createSession(db, { title: "A", source: "upload" });
-    const b = await createSession(db, { title: "B", source: "upload" });
+    const a = await createSession(db, { ownerId: "owner", title: "A", source: "upload" });
+    const b = await createSession(db, { ownerId: "owner", title: "B", source: "upload" });
     await db.update(sessions).set({ updatedAt: at(2) }).where(eq(sessions.id, s.id));
     await db.update(sessions).set({ updatedAt: at(1) }).where(eq(sessions.id, a.id));
     await db.update(sessions).set({ updatedAt: at(3) }).where(eq(sessions.id, b.id));
@@ -101,7 +101,7 @@ describe("listSessionSummaries", () => {
   });
 
   it("carries createdAt, duration, progress, the linked chamber and the live clip count", async () => {
-    const p = await createSession(db, { title: "P", source: "youtube" });
+    const p = await createSession(db, { ownerId: "owner", title: "P", source: "youtube" });
     await updateSession(db, p.id, { durationMs: 600_000 });
     await setStage(db, p.id, "transcribing", 40);
     await db.insert(sessionRecords).values({ sessionId: p.id, chamber: "camara", ref: dayRef("camara", "2026-06-30") });
@@ -121,7 +121,7 @@ describe("listSessionSummaries", () => {
 
   it("counts only an accepted record as a linked body (suggested and failed are not linked)", async () => {
     const mk = async (title: string, status: "suggested" | "pending" | "running" | "waiting" | "matched" | "failed") => {
-      const x = await createSession(db, { title, source: "youtube" });
+      const x = await createSession(db, { ownerId: "owner", title, source: "youtube" });
       await db.insert(sessionRecords).values({ sessionId: x.id, chamber: "camara", ref: dayRef("camara", "2026-06-30"), status });
       return x.id;
     };
@@ -140,7 +140,7 @@ describe("listSessionSummaries", () => {
 describe("listSessionsWithAudioToRelease", () => {
   it("returns only ready sessions that still have an audio key", async () => {
     const make = async (stage: Session["stage"], audio: boolean) => {
-      const row = await createSession(db, { title: stage, source: "upload" });
+      const row = await createSession(db, { ownerId: "owner", title: stage, source: "upload" });
       return updateSession(db, row.id, { stage, audioKey: audio ? `${row.id}/audio.mp3` : null });
     };
     const ready = await make("ready", true);

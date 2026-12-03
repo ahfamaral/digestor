@@ -42,7 +42,7 @@ describe("GET /api/sessions/[id]/events", () => {
   });
 
   it("emits the current stage first and closes on ready", async () => {
-    const s = await createSession(h.db, { title: "t", source: "upload" });
+    const s = await createSession(h.db, { ownerId: "owner", title: "t", source: "upload" });
     await updateSession(h.db, s.id, { stage: "ready", progress: 100, language: "pt", profile: "interview" });
     const res = await call(s.id);
     expect(res.status).toBe(200);
@@ -55,7 +55,7 @@ describe("GET /api/sessions/[id]/events", () => {
   });
 
   it("sends only changes, sends heartbeats, and closes on failed with the error", async () => {
-    const s = await createSession(h.db, { title: "t", source: "upload" });
+    const s = await createSession(h.db, { ownerId: "owner", title: "t", source: "upload" });
     await updateSession(h.db, s.id, { stage: "preparing", progress: 10 });
     const res = await call(s.id);
     const pending = readAll(res);
@@ -71,7 +71,7 @@ describe("GET /api/sessions/[id]/events", () => {
   });
 
   it("stops polling when the client disconnects", async () => {
-    const s = await createSession(h.db, { title: "t", source: "upload" });
+    const s = await createSession(h.db, { ownerId: "owner", title: "t", source: "upload" });
     await updateSession(h.db, s.id, { stage: "preparing" });
     const ac = new AbortController();
     const res = await call(s.id, ac.signal);

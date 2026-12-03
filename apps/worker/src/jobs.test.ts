@@ -77,7 +77,7 @@ d("job handlers", () => {
     ctx = { db, deps };
   });
   afterAll(() => close());
-  const newSession = async () => (await createSession(db, { source: "upload", title: "t" })).id;
+  const newSession = async () => (await createSession(db, { ownerId: "owner", source: "upload", title: "t" })).id;
   beforeEach(() => {
     runner.mockReset();
     runner.mockImplementation(async () => "done");
@@ -198,7 +198,7 @@ d("handleTranslateBriefing", () => {
   afterAll(() => close());
 
   async function analysis() {
-    const s = await createSession(db, { source: "upload", title: "t" });
+    const s = await createSession(db, { ownerId: "owner", source: "upload", title: "t" });
     const v = await startAnalysisVersion(db, s.id, { profile: "interview", reason: "t", models: {}, promptVersions: {} });
     await saveBriefing(db, v.id, { lead: [{ text: "Hello.", momentIds: [] }], sections: [] });
     await completeAnalysisVersion(db, v.id);
@@ -259,7 +259,7 @@ d("handleFindMore", () => {
 
   const none = { value: null, source: null, evidence: null };
   async function request() {
-    const s = await createSession(db, { source: "upload", title: "t" });
+    const s = await createSession(db, { ownerId: "owner", source: "upload", title: "t" });
     const v = await startAnalysisVersion(db, s.id, { profile: "interview", reason: "t", models: {}, promptVersions: {} });
     const words = Array.from({ length: 600 }, (_, i) => ({ text: `w${i}.`, startMs: i * 1000, endMs: i * 1000 + 500, speaker: "A", confidence: 0.9 }));
     await saveTranscript(db, s.id, { words, durationMs: 600_000, language: "en", languageConfidence: 0.9 });
@@ -347,7 +347,7 @@ d("handleNames", () => {
   });
 
   async function setup(o: { fake?: Parameters<typeof fakeSenadoFetch>[0]; link?: boolean } = {}) {
-    const s = await createSession(db, { source: "upload", title: "Senado" });
+    const s = await createSession(db, { ownerId: "owner", source: "upload", title: "Senado" });
     await saveTranscript(db, s.id, transcriptOfSpeeches());
     if (o.link !== false) await linkRecord(db, s.id, { chamber: "senado", date: FIXTURE_DATE, sessionCode: null, url: "https://example/record" });
     const { f, calls } = fakeSenadoFetch(o.fake);
@@ -443,7 +443,7 @@ d("handleNames", () => {
   describe("a Câmara record", () => {
     const camaraRef = { chamber: "camara" as const, eventId: FIXTURE_EVENT_ID, url: `https://www.camara.leg.br/evento-legislativo/${FIXTURE_EVENT_ID}` };
     async function camaraSetup(o: Parameters<typeof fakeCamaraFetch>[0] = {}) {
-      const s = await createSession(db, { source: "upload", title: "Câmara" });
+      const s = await createSession(db, { ownerId: "owner", source: "upload", title: "Câmara" });
       await saveTranscript(db, s.id, transcriptOfDeputies());
       await linkRecord(db, s.id, camaraRef);
       const { f, calls } = fakeCamaraFetch(o);
@@ -674,7 +674,7 @@ d("handleProxy (the preview copy job)", () => {
   });
   /** A session in preparing_preview whose copy is requested (the state after ingest and a finished analysis). */
   async function seed(opts: { original?: boolean; stage?: "preparing_preview" | "awaiting_context" } = {}) {
-    const s = await createSession(db, { title: "P", source: "upload" });
+    const s = await createSession(db, { ownerId: "owner", title: "P", source: "upload" });
     const originalKey = storage.key(s.id, "original.mp4");
     await mkdir(path.dirname(storage.resolve(originalKey)), { recursive: true });
     if (opts.original !== false) await writeFile(storage.resolve(originalKey), "video");

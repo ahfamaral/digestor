@@ -24,7 +24,7 @@ const proposed = (speakerId: string, personId: string) => ({
 });
 
 async function twoVoiceSession() {
-  const s = await createSession(h.db, { title: "Two", source: "upload" });
+  const s = await createSession(h.db, { ownerId: "owner", title: "Two", source: "upload" });
   await updateSession(h.db, s.id, { stage: "ready", progress: 100, profile: "interview", language: "en", durationMs: 10_000 });
   const words: Word[] = ["A", "B", "C"].map((speaker, i) => ({
     text: `w${i}.`, startMs: i * 1000, endMs: i * 1000 + 900, speaker, confidence: 0.9,
@@ -37,7 +37,7 @@ describe("names", () => {
   it("names: assign, create, anonymous and confirm write human rows", async () => {
     const { sessionId } = await seedReadySession(h.db);
     // The test DB persists between runs: reuse a "Lula" left over from before.
-    const lula = (await findPersonByName(h.db, "Lula")) ?? (await createCustomPerson(h.db, { displayName: "Lula", createdBy: OWNER_ID }));
+    const lula = (await findPersonByName(h.db, "Lula", OWNER_ID)) ?? (await createCustomPerson(h.db, { displayName: "Lula", createdBy: OWNER_ID }));
     const ana = await createCustomPerson(h.db, { displayName: "Ana Souza", createdBy: OWNER_ID });
 
     let res = await post(sessionId, { action: "assign", speakerId: "A", personId: ana.id });
@@ -144,7 +144,7 @@ describe("names", () => {
         expect(await res.json()).toEqual({ error: GUARD });
       }
       expect((await listAttributions(h.db, sid)).filter((a) => a.source === "human")).toHaveLength(0);
-      expect(await findPersonByName(h.db, "Someone Else")).toBeNull();
+      expect(await findPersonByName(h.db, "Someone Else", OWNER_ID)).toBeNull();
     });
 
     it("still allows a ranged write for one part and a whole-voice write for a voice without record rows", async () => {
@@ -232,7 +232,7 @@ describe("names", () => {
   });
 
   it("names: 409 before the transcript exists", async () => {
-    const s = await createSession(h.db, { title: "New", source: "upload" });
+    const s = await createSession(h.db, { ownerId: "owner", title: "New", source: "upload" });
     const res = await post(s.id, { action: "anonymous", speakerId: "A" });
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({ error: "Names can be set once the transcript is ready." });

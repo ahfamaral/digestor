@@ -1,5 +1,5 @@
 import path from "node:path";
-import { OWNER_ID, suggestRecord, type ContextCard, type Fact, type Participant, type PipelineStep, type ResumePayload, type Transcript } from "@digestor/core";
+import { suggestRecord, type ContextCard, type Fact, type Participant, type PipelineStep, type ResumePayload, type Transcript } from "@digestor/core";
 import {
   advancePipelineRun,
   createCustomPerson,
@@ -33,7 +33,7 @@ import type { Embedder } from "../search/embed.js";
 import { indexSession } from "../search/index.js";
 import { runAnalysis } from "./analysis.js";
 import { releaseAudio } from "./audio.js";
-import { importContextNames, lockedParticipants, matchRecordNode, nameSpeakersNode, namedVoices } from "./naming.js";
+import { importContextNames, lockedParticipants, matchRecordNode, nameSpeakersNode, namedVoices, sessionOwner } from "./naming.js";
 import type { StructuredLLM } from "../llm/structured.js";
 import { TranscriptionError, type Transcriber } from "../transcribe/assemblyai.js";
 import { DOWNLOAD_FAILED_MESSAGE, YouTubeDownloadError, type downloadYouTube } from "../youtube/ytdlp.js";
@@ -145,11 +145,12 @@ function applyCardEdits(card: ContextCard, edits: CardEdits): ContextCard {
 
 /** A typed participant name is a human attribution for the whole voice. Idempotent: persons are found by name first. */
 async function applyNameEdits(db: Db, sessionId: string, edits: CardEdits): Promise<void> {
+  const ownerId = await sessionOwner(db, sessionId);
   for (const e of edits.participants ?? []) {
     if (!filled(e.name)) continue;
     const name = e.name.trim();
-    const person = (await findPersonByName(db, name)) ?? (await createCustomPerson(db, { displayName: name, createdBy: OWNER_ID }));
-    await setHumanAttribution(db, { sessionId, speakerId: e.speakerId, startMs: null, endMs: null, personId: person.id, ownerId: OWNER_ID });
+    const person = (await findPersonByName(db, name, ownerId)) ?? (await createCustomPerson(db, { displayName: name, createdBy: ownerId }));
+    await setHumanAttribution(db, { sessionId, speakerId: e.speakerId, startMs: null, endMs: null, personId: person.id, ownerId });
   }
 }
 

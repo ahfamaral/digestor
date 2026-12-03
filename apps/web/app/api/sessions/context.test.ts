@@ -41,7 +41,7 @@ const card: ContextCard = {
 };
 
 async function session(stage: "awaiting_context" | "understanding") {
-  const s = await createSession(h.db, { title: "t", source: "upload" });
+  const s = await createSession(h.db, { ownerId: "owner", title: "t", source: "upload" });
   await setStage(h.db, s.id, stage, 50);
   return s.id;
 }

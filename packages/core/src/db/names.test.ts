@@ -4,10 +4,12 @@ import { personAt } from "../attribution.ts";
 import { createDb, type Db } from "./client.ts";
 import { startAnalysisVersion } from "./analysis.ts";
 import { createSession, saveContextCard, type Session } from "./repo.ts";
-import { analysisVersions, attributions, findMoreRequests, moments, persons, selections } from "./schema.ts";
-import { eq } from "drizzle-orm";
+import { analysisVersions, attributions, findMoreRequests, moments, persons, selections, users } from "./schema.ts";
+import { readFileSync } from "node:fs";
+import { eq, sql } from "drizzle-orm";
+import { createUser } from "./accounts.ts";
 import {
-  createCustomPerson, findPersonByName, getPersons, listAttributionHistory, listAttributions, mergePersonInto, mergeSameNamePersons,
+  createCustomPerson, findPersonByName, getPersons, getVisiblePersons, listAttributionHistory, listAttributions, mergePersonInto, mergeSameNamePersons,
   replaceAiAttributions, searchPersons,
   sessionsWithoutNames, setHumanAttribution, upsertOfficialPerson,
 } from "./names.ts";
@@ -24,7 +26,7 @@ beforeEach(async () => {
   const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
   await pool.query("TRUNCATE sessions, persons RESTART IDENTITY CASCADE");
   await pool.end();
-  s = await createSession(db, { title: "T", source: "upload" });
+  s = await createSession(db, { ownerId: "owner", title: "T", source: "upload" });
 });
 
 const ai = (personId: string, over = {}) => ({
@@ -100,8 +102,8 @@ describe("attributions", () => {
       title: { value: null, source: null, evidence: null }, summary: "", setting: { value: null, source: null, evidence: null },
       dateOrYear: { value: null, source: null, evidence: null }, participants: [], sufficient: true, openQuestions: [],
     });
-    const named = await createSession(db, { title: "named", source: "upload" });
-    const noCard = await createSession(db, { title: "no card", source: "upload" });
+    const named = await createSession(db, { ownerId: "owner", title: "named", source: "upload" });
+    const noCard = await createSession(db, { ownerId: "owner", title: "no card", source: "upload" });
     await saveContextCard(db, s.id, card, 1);
     await saveContextCard(db, named.id, card, 1);
     await setHumanAttribution(db, { ...human(null), sessionId: named.id });
@@ -122,7 +124,7 @@ describe("persons", () => {
     const custom = await createCustomPerson(db, { displayName: "Maria Silva", createdBy: "owner" });
     await db.update(persons).set({ createdAt: new Date("2020-01-01T00:00:00Z") }).where(eq(persons.id, custom.id));
     expect((await getPersons(db, [custom.id])).length).toBe(1);
-    const found = await findPersonByName(db, "Maria Silva");
+    const found = await findPersonByName(db, "Maria Silva", "owner");
     expect(found?.kind).toBe("official");
     expect([a.id, b.id]).toContain(found!.id);
   });
@@ -153,19 +155,52 @@ describe("persons", () => {
     await upsertOfficialPerson(db, { ...base, fullName: "Fulano de Tal", party: "AA", state: "SP", role: "Senador", photoUrl: "https://x/1.jpg" });
     const kept = await upsertOfficialPerson(db, { ...base, party: "BB" });
     expect(kept).toMatchObject({ party: "BB", fullName: "Fulano de Tal", state: "SP", role: "Senador", photoUrl: "https://x/1.jpg" });
-    expect((await searchPersons(db, "de tal")).map((x) => x.id)).toEqual([kept.id]); // the search name keeps the full name
+    expect((await searchPersons(db, "de tal", "owner")).map((x) => x.id)).toEqual([kept.id]); // the search name keeps the full name
     const cleared = await upsertOfficialPerson(db, { ...base, state: null });
     expect(cleared).toMatchObject({ party: "BB", state: null });
   });
 
   it("findPersonByName ignores accents and case; searchPersons finds by part of the name", async () => {
     const p = await upsertOfficialPerson(db, { idSystem: "camara", officialId: "1", displayName: "Tabata Amaral", fullName: "Tabata Claudia Amaral de Pontes" });
-    expect((await findPersonByName(db, "TÁBATA amaral"))?.id).toBe(p.id);
-    expect((await findPersonByName(db, "tabata claudia amaral de pontes"))?.id).toBe(p.id);
-    expect(await findPersonByName(db, "tabata")).toBeNull();
-    expect((await searchPersons(db, "Claudia")).map((x) => x.id)).toEqual([p.id]);
-    expect(await searchPersons(db, "zzz")).toEqual([]);
+    expect((await findPersonByName(db, "TÁBATA amaral", "owner"))?.id).toBe(p.id);
+    expect((await findPersonByName(db, "tabata claudia amaral de pontes", "owner"))?.id).toBe(p.id);
+    expect(await findPersonByName(db, "tabata", "owner")).toBeNull();
+    expect((await searchPersons(db, "Claudia", "owner")).map((x) => x.id)).toEqual([p.id]);
+    expect(await searchPersons(db, "zzz", "owner")).toEqual([]);
     expect((await getPersons(db, [p.id])).length).toBe(1);
+  });
+
+  it("a custom person is found and listed only for the user who created it; official persons for everyone", async () => {
+    const mine = await createCustomPerson(db, { displayName: "Clara Mendes", createdBy: "user-a" });
+    const o = await upsertOfficialPerson(db, { idSystem: "camara", officialId: "77", displayName: "Clara Official" });
+    expect((await findPersonByName(db, "clara mendes", "user-a"))?.id).toBe(mine.id);
+    expect(await findPersonByName(db, "clara mendes", "user-b")).toBeNull();
+    expect((await searchPersons(db, "clara", "user-a")).map((x) => x.id).sort()).toEqual([mine.id, o.id].sort());
+    expect((await searchPersons(db, "clara", "user-b")).map((x) => x.id)).toEqual([o.id]);
+    expect((await getVisiblePersons(db, [mine.id, o.id], "user-b")).map((x) => x.id)).toEqual([o.id]);
+    expect((await getVisiblePersons(db, [mine.id], "user-a")).map((x) => x.id)).toEqual([mine.id]);
+  });
+
+  it("migration 0041 gives the pipeline's custom persons to the owner and leaves real users' and official ones alone", async () => {
+    const user = await createUser(db, { email: `names-0041-${Date.now()}@example.com`, password: "correct horse battery" });
+    try {
+      const fromTranscript = await createCustomPerson(db, { displayName: "Paula Transcrita", createdBy: "transcript" });
+      const fromCaption = await createCustomPerson(db, { displayName: "Paula Legendada", createdBy: "caption" });
+      const theirs = await createCustomPerson(db, { displayName: "Paula Deles", createdBy: user!.id });
+      const o = await upsertOfficialPerson(db, { idSystem: "camara", officialId: "4141", displayName: "Paula Oficial" });
+      expect((await searchPersons(db, "paula", "owner")).map((x) => x.id)).toEqual([o.id]); // before: hidden from everyone
+
+      const statement = readFileSync(new URL("../../drizzle/0041_custom_persons_owner.sql", import.meta.url), "utf8");
+      await db.execute(sql.raw(statement));
+
+      expect((await searchPersons(db, "paula", "owner")).map((x) => x.id).sort()).toEqual([fromTranscript.id, fromCaption.id, o.id].sort());
+      expect((await findPersonByName(db, "paula transcrita", "owner"))?.id).toBe(fromTranscript.id);
+      expect((await searchPersons(db, "paula", user!.id)).map((x) => x.id).sort()).toEqual([theirs.id, o.id].sort());
+      const rows = await db.select().from(persons).where(eq(persons.id, o.id));
+      expect(rows[0]!.createdBy).toBe("record");
+    } finally {
+      await db.delete(users).where(eq(users.id, user!.id));
+    }
   });
 
   const official = (name: string, id = "11004433", idSystem: "bundestag" | "bioguide" = "bundestag") =>
@@ -174,7 +209,7 @@ describe("persons", () => {
   it("findPersonByName prefers the official row over an older custom row of the same name", async () => {
     await createCustomPerson(db, { displayName: "Dirk Vöpel", createdBy: "owner" });
     await official("Dirk Vöpel");
-    expect((await findPersonByName(db, "dirk vopel"))?.officialIds.bundestag).toBe("11004433");
+    expect((await findPersonByName(db, "dirk vopel", "owner"))?.officialIds.bundestag).toBe("11004433");
   });
 
   it("upsertOfficialPerson folds a same-name custom row into the official one", async () => {
@@ -258,7 +293,7 @@ describe("persons", () => {
     expect(await mergeSameNamePersons(db)).toEqual({ merged: 0 });
     expect(await db.select().from(persons)).toHaveLength(2);
     // findPersonByName still prefers the official one, whatever the insertion order
-    expect((await findPersonByName(db, "dirk vopel"))?.id).toBe(o.id);
+    expect((await findPersonByName(db, "dirk vopel", "owner"))?.id).toBe(o.id);
     expect(c.id).not.toBe(o.id);
   });
 

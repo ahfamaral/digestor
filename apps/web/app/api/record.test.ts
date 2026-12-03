@@ -33,7 +33,7 @@ describe("record route", () => {
   });
 
   it("links without a send while there is no transcript yet (the graph picks it up)", async () => {
-    const s = await createSession(h.db, { title: "T", source: "upload" });
+    const s = await createSession(h.db, { ownerId: "owner", title: "T", source: "upload" });
     const res = await post(s.id, "21/10/2026");
     expect(res.status).toBe(202);
     expect(h.send).not.toHaveBeenCalled();
@@ -249,7 +249,7 @@ describe("accepting or dismissing a suggestion", () => {
   });
 
   it("accept before the transcript exists sends nothing", async () => {
-    const s = await createSession(h.db, { title: "T", source: "upload" });
+    const s = await createSession(h.db, { ownerId: "owner", title: "T", source: "upload" });
     await suggestRecordRow(h.db, s.id, ref);
     expect((await act(s.id, "accept")).status).toBe(202);
     expect(h.send).not.toHaveBeenCalled();

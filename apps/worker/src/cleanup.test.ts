@@ -102,7 +102,7 @@ d("runVideoRetention", () => {
 
   /** A session created `ageDays` ago in `stage`, with video files, a thumbnail and a render on disk. */
   async function seed(ageDays: number, stage: Stage) {
-    const s = await createSession(db, { source: "upload", title: `age ${ageDays}` });
+    const s = await createSession(db, { ownerId: "owner", source: "upload", title: `age ${ageDays}` });
     await updateSession(db, s.id, { stage, createdAt: new Date(Date.now() - ageDays * DAY) });
     const files = ["original.mp4", "audio.mp3", "proxy.mp4", "thumbs/t.jpg", "clips/x.mp4"];
     for (const f of files) await writeFile(storage.resolve(storage.key(s.id, f)), "data");

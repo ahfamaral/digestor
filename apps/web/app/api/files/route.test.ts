@@ -28,7 +28,7 @@ const audio = Uint8Array.from({ length: 500 }, (_, i) => (i * 7) % 253);
 
 beforeAll(async () => {
   h = createHarness();
-  const s = await createSession(h.db, { title: "Talk", source: "upload" });
+  const s = await createSession(h.db, { ownerId: "owner", title: "Talk", source: "upload" });
   sessionId = s.id;
   clipId = "11111111-1111-4111-8111-111111111111";
   const dir = path.join(h.root, sessionId);
@@ -138,7 +138,7 @@ describe("GET /api/files/[id]/[...file]", () => {
     let realClip: string;
     let realSession: string;
     beforeAll(async () => {
-      const s = await createSession(h.db, { title: "Talk", source: "upload" });
+      const s = await createSession(h.db, { ownerId: "owner", title: "Talk", source: "upload" });
       realSession = s.id;
       await updateSession(h.db, s.id, { stage: "ready", language: "en" });
       const clip = await createClip(h.db, { sessionId: s.id, ownerId: "owner", startMs: 0, endMs: 5000, actor: "user" });
@@ -178,7 +178,7 @@ describe("GET /api/files/[id]/[...file]", () => {
     });
 
     it("a kept clip's MP4 still downloads after an edit was refused because the video is gone (R30)", async () => {
-      const s = await createSession(h.db, { title: "Old", source: "upload" });
+      const s = await createSession(h.db, { ownerId: "owner", title: "Old", source: "upload" });
       await updateSession(h.db, s.id, { stage: "ready", language: "en", durationMs: 10_000, videoDeletedAt: new Date() });
       const clip = await createClip(h.db, { sessionId: s.id, ownerId: "owner", startMs: 0, endMs: 5000, actor: "user" });
       mkdirSync(path.join(h.root, s.id, "clips"), { recursive: true });
@@ -237,7 +237,7 @@ describe("GET /api/files/[id]/[...file]", () => {
   });
 
   it("a client abort mid-stream closes the file and raises no error", async () => {
-    const big = await createSession(h.db, { title: "Big", source: "upload" });
+    const big = await createSession(h.db, { ownerId: "owner", title: "Big", source: "upload" });
     mkdirSync(path.join(h.root, big.id), { recursive: true });
     writeFileSync(path.join(h.root, big.id, "proxy.mp4"), Buffer.alloc(8 * 1024 * 1024, 7));
     const errors: unknown[] = [];

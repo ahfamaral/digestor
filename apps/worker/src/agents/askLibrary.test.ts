@@ -46,7 +46,7 @@ async function video(
   opts: { stem?: string; profile?: "interview" | "trial"; summary?: string; participants?: ContextCard["participants"]; cardTitle?: string } = {},
 ) {
   const profile = opts.profile ?? "interview";
-  const s = await createSession(db, { title, source: "upload" });
+  const s = await createSession(db, { ownerId: "owner", title, source: "upload" });
   await updateSession(db, s.id, { stage: "ready", language: "en", durationMs: 120_000 });
   await saveTranscript(db, s.id, { language: "en", languageConfidence: 1, durationMs: 120_000, words: wordsOf(opts.stem ?? "w") });
   await saveContextCard(db, s.id, card(profile, opts.summary ?? `${title} summary.`, opts.participants, opts.cardTitle ?? null), 1);
@@ -184,13 +184,13 @@ describe("runLibraryAsk", () => {
     const at = (min: number) => new Date(Date.UTC(2026, 10, 1, 10, min));
     const a = await video("Searchable");
     const noIndex = await video("No index");
-    const waiting = await createSession(db, { title: "Waiting", source: "upload" });
+    const waiting = await createSession(db, { ownerId: "owner", title: "Waiting", source: "upload" });
     await updateSession(db, waiting.id, { stage: "awaiting_context", createdAt: at(1) });
-    const processing = await createSession(db, { title: "Processing", source: "youtube" });
+    const processing = await createSession(db, { ownerId: "owner", title: "Processing", source: "youtube" });
     await updateSession(db, processing.id, { stage: "finding_topics", createdAt: at(2) });
     const removed = await video("Removed");
     await updateSession(db, removed.id, { videoDeletedAt: new Date(), createdAt: at(3) });
-    const failed = await createSession(db, { title: "Failed", source: "upload" });
+    const failed = await createSession(db, { ownerId: "owner", title: "Failed", source: "upload" });
     await updateSession(db, failed.id, { stage: "failed" });
     const msg = await question("Housing?");
     const { deps, router } = depsFor({ indexed: [a.id], answer: "Rents [00:01:00]." });

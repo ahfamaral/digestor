@@ -1,8 +1,10 @@
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { Zip, ZipPassThrough } from "fflate";
-import { OWNER_ID, exportChecklist, speakersInRange } from "@digestor/core";
-import { getMoment, getSession, getTranscript, listAttributions, listClips, listTracks } from "@digestor/core/server";
+import { exportChecklist, speakersInRange } from "@digestor/core";
+import { getMoment, getTranscript, listAttributions, listClips, listTracks } from "@digestor/core/server";
+import { loadSessionFor } from "@/lib/access";
+import { requireUser, type CurrentUser } from "@/lib/currentUser";
 import { exportRows } from "@/lib/exportRows";
 import { errorResponse } from "@/lib/http";
 import { isUuid } from "@/lib/ids";
@@ -81,13 +83,15 @@ const LANGUAGE_CODE = /^[A-Za-z0-9-]+$/;
 const exists = (p: string) => stat(p).then((s) => s.isFile(), () => false);
 
 /** Resolves what the zip would hold (stored files that exist, SRT/VTT text), or the error response. */
-async function plan(id: string, choice: ZipChoice): Promise<{ sources: Source[]; title: string } | Response> {
+async function plan(user: CurrentUser, id: string, choice: ZipChoice): Promise<{ sources: Source[]; title: string } | Response> {
   const { db, storage } = getServer();
-  const session = await getSession(db, id);
-  if (!session) return errorResponse(404, "Session not found.");
+  // Owner only: a viewer of a public session never downloads its clips.
+  const found = await loadSessionFor(db, user, id, "write");
+  if ("error" in found) return found.error;
+  const { session } = found;
 
   // A video goes in only while its clip passes the export checklist, as on the Export page (`exportRows`).
-  const clips = await listClips(db, OWNER_ID, id);
+  const clips = await listClips(db, user.id, id);
   const [transcript, atts] = clips.length > 0 ? await Promise.all([getTranscript(db, id), listAttributions(db, id)]) : [null, []];
   const profile = asProfile(session.profile);
   const rows = await Promise.all(
@@ -129,13 +133,15 @@ async function plan(id: string, choice: ZipChoice): Promise<{ sources: Source[];
  * before starting a normal browser download. Kept clips of a session whose video was removed still download (R30).
  */
 export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> {
+  const who = await requireUser(req);
+  if ("error" in who) return who.error;
   const { id } = await ctx.params;
   if (!isUuid(id)) return errorResponse(404, "Session not found.");
   const url = new URL(req.url);
   const choice = url.searchParams.get("choice");
   if (!isZipChoice(choice)) return errorResponse(400, "Choose what to download.");
 
-  const planned = await plan(id, choice);
+  const planned = await plan(who.user, id, choice);
   if (planned instanceof Response) return planned;
   if (url.searchParams.get("check") === "1") return Response.json({ files: planned.sources.length }, { headers: { "Cache-Control": "no-store" } });
 

@@ -21,12 +21,15 @@ export async function createSession(
     languageOverride?: string | null;
     /** Download only this part of the source (ms from its start); both or neither. */
     sourceRange?: { startMs: number; endMs: number } | null;
+    /** The user who started it (the signed-in user; "owner" is the first admin). */
+    ownerId: string;
   },
 ): Promise<Session> {
   const [row] = await db
     .insert(sessions)
     .values({
       ...(input.id ? { id: input.id } : {}),
+      ownerId: input.ownerId,
       title: input.title,
       source: input.source,
       sourceUrl: input.sourceUrl ?? null,

@@ -1,4 +1,5 @@
 import { listClipEvents, undoLastEvent } from "@digestor/core/server";
+import { requireUser } from "@/lib/currentUser";
 import { errorResponse } from "@/lib/http";
 import { isUuid } from "@/lib/ids";
 import { frozenError, midSentenceFor, readyClip } from "@/lib/personal";
@@ -12,10 +13,12 @@ const NOTHING_TO_UNDO = "There is nothing to undo.";
  * Ask drawer's Undo never reverts something the user did afterwards. 409 once the video is removed (R30).
  */
 export async function POST(request: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> {
+  const who = await requireUser(request);
+  if ("error" in who) return who.error;
   const { id } = await ctx.params;
   if (!isUuid(id)) return errorResponse(404, "Clip not found.");
   const { db } = getServer();
-  const found = await readyClip(db, id, { includeDeleted: true });
+  const found = await readyClip(db, who.user, id, "write", { includeDeleted: true });
   if ("error" in found) return found.error;
   const frozen = frozenError(found.session);
   if (frozen) return frozen;

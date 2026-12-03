@@ -1,7 +1,9 @@
 import { z } from "zod";
-import { JOB_OPTIONS, OWNER_ID, PROFILES, QUEUES } from "@digestor/core";
+import { JOB_OPTIONS, PROFILES, QUEUES } from "@digestor/core";
 import { failFindMore, getCurrentAnalysis, getFindMore, getTranscript, requestFindMore } from "@digestor/core/server";
 import { focusOptions } from "@/lib/briefingData";
+import { loadSessionFor } from "@/lib/access";
+import { requireUser } from "@/lib/currentUser";
 import { errorResponse } from "@/lib/http";
 import { isUuid } from "@/lib/ids";
 import { loadNames } from "@/lib/namesServer";
@@ -13,14 +15,21 @@ const BodySchema = z.object({ personId: z.string().uuid() }).strict();
 const RUNNING = "Already looking for more moments with this person.";
 const NO_PERSON = "That person isn't named in this video.";
 
-/** GET /api/sessions/[id]/find-more?personId= — `{ status, momentCount, error, requestId }`; status "none" when never asked for this person. */
+/**
+ * GET /api/sessions/[id]/find-more?personId= — `{ status, momentCount, error, requestId }`; status "none" when never asked
+ * for this person. The session owner's request (a viewer of a public session reads the owner's).
+ */
 export async function GET(request: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> {
+  const who = await requireUser(request);
+  if ("error" in who) return who.error;
   const { id } = await ctx.params;
   const personId = new URL(request.url).searchParams.get("personId") ?? "";
   if (!isUuid(id) || !isUuid(personId)) return errorResponse(404, "Session not found.");
   const { db } = getServer();
+  const found = await loadSessionFor(db, who.user, id, "read");
+  if ("error" in found) return found.error;
   const bundle = await getCurrentAnalysis(db, id);
-  const row = bundle ? await getFindMore(db, { ownerId: OWNER_ID, analysisId: bundle.version.id, personId }) : null;
+  const row = bundle ? await getFindMore(db, { ownerId: found.session.ownerId, analysisId: bundle.version.id, personId }) : null;
   return Response.json({ status: row?.status ?? "none", momentCount: row?.momentCount ?? 0, error: row?.error ?? null, requestId: row?.id ?? null });
 }
 
@@ -30,6 +39,8 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
  * claimed in the database first, then sent; a failed send marks the row failed.
  */
 export async function POST(request: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> {
+  const who = await requireUser(request);
+  if ("error" in who) return who.error;
   const { id } = await ctx.params;
   if (!isUuid(id)) return errorResponse(404, "Session not found.");
   let raw: unknown;
@@ -42,7 +53,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
   if (!parsed.success) return errorResponse(400, NO_PERSON);
 
   const { db, boss } = getServer();
-  const ready = await readySession(db, id);
+  const ready = await readySession(db, who.user, id, "write");
   if ("error" in ready) return ready.error;
   const bundle = await getCurrentAnalysis(db, id);
   if (!bundle) return errorResponse(409, "This video isn't ready yet.");
@@ -54,7 +65,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     return errorResponse(404, NO_PERSON);
   }
 
-  const row = await requestFindMore(db, { ownerId: OWNER_ID, analysisId: bundle.version.id, personId: parsed.data.personId });
+  const row = await requestFindMore(db, { ownerId: who.user.id, analysisId: bundle.version.id, personId: parsed.data.personId });
   if (!row) return errorResponse(409, RUNNING);
   try {
     await boss.send(QUEUES.findMore, { requestId: row.id }, JOB_OPTIONS);

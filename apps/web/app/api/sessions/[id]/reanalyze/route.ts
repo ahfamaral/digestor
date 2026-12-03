@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { JOB_OPTIONS, PROFILES, ProfileIdSchema, QUEUES } from "@digestor/core";
 import { claimAnalysisVersion, failAnalysisVersion } from "@digestor/core/server";
+import { requireUser } from "@/lib/currentUser";
 import { errorResponse } from "@/lib/http";
 import { isUuid } from "@/lib/ids";
 import { QUEUE_FAILED, readySession } from "@/lib/personal";
@@ -10,6 +11,8 @@ const BodySchema = z.object({ profile: ProfileIdSchema, reason: z.string().trim(
 
 /** POST /api/sessions/[id]/reanalyze — `{ profile }`: starts a new analysis version; 409 while one is running. */
 export async function POST(request: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> {
+  const who = await requireUser(request);
+  if ("error" in who) return who.error;
   const { id } = await ctx.params;
   if (!isUuid(id)) return errorResponse(404, "Session not found.");
   let raw: unknown;
@@ -22,7 +25,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
   if (!parsed.success) return errorResponse(400, "Choose what kind of video this is.");
 
   const { db, boss } = getServer();
-  const ready = await readySession(db, id);
+  const ready = await readySession(db, who.user, id, "write");
   if ("error" in ready) return ready.error;
 
   const { profile } = parsed.data;

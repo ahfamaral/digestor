@@ -1,4 +1,4 @@
-import { and, eq, ilike, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, ilike, inArray, isNull, or, sql } from "drizzle-orm";
 import { normaliseName, type Attribution, type AttributionSource, type Person } from "../attribution.ts";
 import type { IdSystem } from "../chambers.ts";
 import type { Db } from "./client.ts";
@@ -15,6 +15,9 @@ const toPerson = (r: typeof persons.$inferSelect): Person => ({
 const toAttribution = (r: typeof attributions.$inferSelect): Attribution => ({ ...r });
 
 const nameNorm = (displayName: string, fullName?: string | null) => normaliseName(`${displayName} ${fullName ?? ""}`);
+
+/** Persons a user may see and pick: every official person, and the custom persons that user created. */
+const visibleTo = (viewerId: string) => or(eq(persons.kind, "official"), eq(persons.createdBy, viewerId));
 
 export async function createCustomPerson(db: Db, a: { displayName: string; createdBy: string }): Promise<Person> {
   const [row] = await db
@@ -116,23 +119,25 @@ export async function mergeSameNamePersons(db: Db, opts?: { names?: string[] }):
   return db.transaction(async (tx) => ({ merged: await foldSameName(tx, opts?.names) }));
 }
 
-export async function findPersonByName(db: Db, name: string): Promise<Person | null> {
+/** The person of that name `viewerId` may see (official first, then the oldest of their own custom persons). */
+export async function findPersonByName(db: Db, name: string, viewerId: string): Promise<Person | null> {
   const n = normaliseName(name);
   if (!n) return null;
-  const rows = await db.select().from(persons);
+  const rows = await db.select().from(persons).where(visibleTo(viewerId));
   const hits = rows.filter((r) => normaliseName(r.displayName) === n || (r.fullName !== null && normaliseName(r.fullName) === n));
   hits.sort((a, b) => Number(b.kind === "official") - Number(a.kind === "official") || a.createdAt.getTime() - b.createdAt.getTime());
   return hits[0] ? toPerson(hits[0]) : null;
 }
 
-export async function searchPersons(db: Db, q: string, limit = 10): Promise<Person[]> {
+/** Persons `viewerId` may see whose name contains the query (see `visibleTo`). */
+export async function searchPersons(db: Db, q: string, viewerId: string, limit = 10): Promise<Person[]> {
   const n = normaliseName(q);
   if (!n) return [];
   const esc = n.replace(/[\\%_]/g, (c) => `\\${c}`);
   const rows = await db
     .select()
     .from(persons)
-    .where(ilike(persons.nameNorm, `%${esc}%`))
+    .where(and(ilike(persons.nameNorm, `%${esc}%`), visibleTo(viewerId)))
     .orderBy(persons.displayName)
     .limit(limit);
   return rows.map(toPerson);
@@ -141,6 +146,12 @@ export async function searchPersons(db: Db, q: string, limit = 10): Promise<Pers
 export async function getPersons(db: Db, ids: string[]): Promise<Person[]> {
   if (ids.length === 0) return [];
   return (await db.select().from(persons).where(inArray(persons.id, ids))).map(toPerson);
+}
+
+/** The persons of `ids` that `viewerId` may see and pick (official, or custom persons they created). */
+export async function getVisiblePersons(db: Db, ids: string[], viewerId: string): Promise<Person[]> {
+  if (ids.length === 0) return [];
+  return (await db.select().from(persons).where(and(inArray(persons.id, ids), visibleTo(viewerId)))).map(toPerson);
 }
 
 export async function listAttributions(db: Db, sessionId: string): Promise<Attribution[]> {

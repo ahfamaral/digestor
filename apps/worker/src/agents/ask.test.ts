@@ -41,7 +41,7 @@ afterAll(() => close());
 
 type SeedTopic = { title: string; summary: string; startMs: number; endMs: number };
 async function seed(opts: { analysis?: boolean; profile?: "interview" | "trial"; topicTitle?: string; topics?: SeedTopic[] } = {}) {
-  const s = await createSession(db, { title: "Interview", source: "upload" });
+  const s = await createSession(db, { ownerId: "owner", title: "Interview", source: "upload" });
   await updateSession(db, s.id, { language: "en", durationMs: DURATION_MS });
   await saveTranscript(db, s.id, { language: "en", languageConfidence: 1, durationMs: DURATION_MS, words });
   let analysisId: string | null = null;

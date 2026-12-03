@@ -29,7 +29,7 @@ beforeEach(async () => {
   const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
   await pool.query("TRUNCATE sessions RESTART IDENTITY CASCADE");
   await pool.end();
-  s = await createSession(db, { title: "T", source: "upload" });
+  s = await createSession(db, { ownerId: "owner", title: "T", source: "upload" });
 });
 
 describe("analysis versions", () => {
@@ -96,7 +96,7 @@ describe("analysis versions", () => {
     expect((await listAnalysisVersions(db, s.id)).filter((v) => v.isCurrent).map((v) => v.id)).toEqual([v1.id]);
 
     expect(await makeAnalysisCurrent(db, s.id, v3.id)).toBe(false); // failed
-    const other = await createSession(db, { title: "Other", source: "upload" });
+    const other = await createSession(db, { ownerId: "owner", title: "Other", source: "upload" });
     expect(await makeAnalysisCurrent(db, other.id, v2.id)).toBe(false); // another session's
     expect(await getCurrentAnalysis(db, s.id)).toMatchObject({ version: { version: 1 } });
     await deleteSession(db, other.id);

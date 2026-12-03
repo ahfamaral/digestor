@@ -16,7 +16,7 @@ beforeEach(async () => {
   const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
   await pool.query("TRUNCATE sessions RESTART IDENTITY CASCADE");
   await pool.end();
-  s = await createSession(db, { title: "T", source: "upload" });
+  s = await createSession(db, { ownerId: "owner", title: "T", source: "upload" });
 });
 
 const status = async () => (await getSession(db, s.id))!.proxyStatus;

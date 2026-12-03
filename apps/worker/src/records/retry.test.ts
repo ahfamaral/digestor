@@ -14,7 +14,7 @@ const ref: RecordRef = { chamber: "senado", date: "2026-11-03", sessionCode: nul
 const NOW = new Date("2026-11-04T12:00:00Z");
 
 async function waitingSession(retryAt: Date) {
-  const s = await createSession(db, { source: "upload", title: "r" });
+  const s = await createSession(db, { ownerId: "owner", source: "upload", title: "r" });
   await linkRecord(db, s.id, ref);
   await claimRecordFetch(db, s.id);
   await waitRecordFetch(db, s.id, ref, retryAt, "line");

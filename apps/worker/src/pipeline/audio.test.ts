@@ -27,7 +27,7 @@ d("releaseAudio", () => {
 
   /** A session at `stage` with `audio.mp3` and `proxy.mp4` on disk and `audioKey` set. */
   async function session(stage: Stage, opts: { file?: boolean } = {}) {
-    const row = await createSession(db, { title: `audio ${stage}`, source: "upload" });
+    const row = await createSession(db, { ownerId: "owner", title: `audio ${stage}`, source: "upload" });
     await mkdir(path.join(root, row.id), { recursive: true });
     if (opts.file !== false) await writeFile(path.join(root, row.id, "audio.mp3"), "a");
     await writeFile(path.join(root, row.id, "proxy.mp4"), "p");

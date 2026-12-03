@@ -2,6 +2,7 @@ import { rm } from "node:fs/promises";
 import { z } from "zod";
 import { MAX_TRACK_LINES } from "@digestor/core";
 import { approveTrack, editTrackCues, getTrack, removeTrack, requestTrackBurn, setTrackLines, unapproveTrack } from "@digestor/core/server";
+import { requireUser } from "@/lib/currentUser";
 import { errorResponse } from "@/lib/http";
 import { isUuid } from "@/lib/ids";
 import { frozenError, readyClip } from "@/lib/personal";
@@ -24,6 +25,8 @@ const BodySchema = z.union([
  * top of the lines fingerprinted as `base`), approve the track (or undo the approval), or ask for (or drop) a burned-in version. 409 once the video is removed (R30).
  */
 export async function PATCH(request: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> {
+  const who = await requireUser(request);
+  if ("error" in who) return who.error;
   const { id } = await ctx.params;
   if (!isUuid(id)) return errorResponse(404, "Subtitles not found.");
   let raw: unknown;
@@ -39,7 +42,7 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
   const { db } = getServer();
   const track = await getTrack(db, id);
   if (!track) return errorResponse(404, "Subtitles not found.");
-  const found = await readyClip(db, track.clipId);
+  const found = await readyClip(db, who.user, track.clipId, "write");
   if ("error" in found) {
     return found.error.status === 404 ? errorResponse(404, "Subtitles not found.") : found.error;
   }
@@ -76,13 +79,15 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
  * it is approved (undo the approval first), still being prepared or its burned video is being made, and once the
  * video is removed (R30). The track's stored files (an old burned video) are deleted best effort.
  */
-export async function DELETE(_request: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> {
+export async function DELETE(request: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> {
+  const who = await requireUser(request);
+  if ("error" in who) return who.error;
   const { id } = await ctx.params;
   if (!isUuid(id)) return errorResponse(404, "Subtitles not found.");
   const { db, storage } = getServer();
   const track = await getTrack(db, id);
   if (!track) return errorResponse(404, "Subtitles not found.");
-  const found = await readyClip(db, track.clipId);
+  const found = await readyClip(db, who.user, track.clipId, "write");
   if ("error" in found) {
     return found.error.status === 404 ? errorResponse(404, "Subtitles not found.") : found.error;
   }

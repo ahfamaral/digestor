@@ -33,7 +33,7 @@ d("clip render jobs", () => {
   });
 
   async function seed() {
-    const s = await createSession(db, { title: "T", source: "upload" });
+    const s = await createSession(db, { ownerId: "owner", title: "T", source: "upload" });
     const originalKey = storage.key(s.id, "original.mp4");
     copyFileSync(TEST_MP4, storage.resolve(originalKey));
     await updateSession(db, s.id, { hasVideo: true, originalKey });

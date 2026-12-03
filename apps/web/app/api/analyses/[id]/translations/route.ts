@@ -1,8 +1,9 @@
 import { z } from "zod";
-import { JOB_OPTIONS, LANGUAGES, OWNER_ID, QUEUES } from "@digestor/core";
-import { deletePendingTranslation, getAnalysisVersion, getSession, getTranslation, requestTranslation } from "@digestor/core/server";
+import { JOB_OPTIONS, LANGUAGES, QUEUES } from "@digestor/core";
+import { deletePendingTranslation, getAnalysisVersion, getTranslation, requestTranslation } from "@digestor/core/server";
+import { loadSessionFor, sessionIdOf, type AccessMode } from "@/lib/access";
+import { requireUser, type CurrentUser } from "@/lib/currentUser";
 import { errorResponse } from "@/lib/http";
-import { isUuid } from "@/lib/ids";
 import { QUEUE_FAILED } from "@/lib/personal";
 import { getServer } from "@/lib/server";
 
@@ -10,17 +11,20 @@ const BodySchema = z.object({ language: z.string() }).strict();
 const isOffered = (code: string) => LANGUAGES.some((l) => l.code === code);
 const NOT_OFFERED = "That language isn't available.";
 
-async function ownedAnalysis(id: string) {
+/** The analysis version when the user reaches its session in `mode` (a public session's briefing reads for anyone). */
+async function reachableAnalysis(user: CurrentUser, id: string, mode: AccessMode) {
   const { db } = getServer();
-  const version = isUuid(id) ? await getAnalysisVersion(db, id) : null;
-  const session = version ? await getSession(db, version.sessionId) : null;
-  return version && session && session.ownerId === OWNER_ID ? version : null;
+  const sessionId = await sessionIdOf(db, "analysis", id);
+  if (!sessionId || "error" in (await loadSessionFor(db, user, sessionId, mode))) return null;
+  return getAnalysisVersion(db, id);
 }
 
 /** GET /api/analyses/[id]/translations?language=xx — 200 `{ status, content?, error? }`, or 404 when never requested. */
 export async function GET(request: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> {
+  const who = await requireUser(request);
+  if ("error" in who) return who.error;
   const { id } = await ctx.params;
-  if (!(await ownedAnalysis(id))) return errorResponse(404, "Briefing not found.");
+  if (!(await reachableAnalysis(who.user, id, "read"))) return errorResponse(404, "Briefing not found.");
   const language = new URL(request.url).searchParams.get("language") ?? "";
   if (!isOffered(language)) return errorResponse(400, NOT_OFFERED);
   const row = await getTranslation(getServer().db, id, language, "briefing");
@@ -34,6 +38,8 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
 
 /** POST /api/analyses/[id]/translations — `{ language }`: returns a finished translation (200) or queues one (202). */
 export async function POST(request: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> {
+  const who = await requireUser(request);
+  if ("error" in who) return who.error;
   const { id } = await ctx.params;
   let raw: unknown;
   try {
@@ -45,7 +51,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
   if (!parsed.success || !isOffered(parsed.data.language)) return errorResponse(400, NOT_OFFERED);
   const { language } = parsed.data;
 
-  const version = await ownedAnalysis(id);
+  const version = await reachableAnalysis(who.user, id, "write");
   if (!version) return errorResponse(404, "Briefing not found.");
   if (version.status !== "complete") return errorResponse(409, "This briefing isn't ready yet.");
 

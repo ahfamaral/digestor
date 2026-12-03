@@ -117,7 +117,7 @@ describe("GET /api/sessions/[id]/download", () => {
   });
 
   it("a clip whose only file is missing on disk gives 409, not a broken zip", async () => {
-    const s = await createSession(h.db, { title: "Gone", source: "upload" });
+    const s = await createSession(h.db, { ownerId: "owner", title: "Gone", source: "upload" });
     await updateSession(h.db, s.id, { stage: "ready", language: "en", durationMs: 10_000 });
     const clip = await createClip(h.db, { sessionId: s.id, ownerId: "owner", startMs: 0, endMs: 5000, actor: "user" });
     await markRendered(h.db, s.id, clip.id);
@@ -125,7 +125,7 @@ describe("GET /api/sessions/[id]/download", () => {
   });
 
   it("409 when the zip would be empty, 404 unknown session, 400 bad choice", async () => {
-    const s = await createSession(h.db, { title: "Empty", source: "upload" });
+    const s = await createSession(h.db, { ownerId: "owner", title: "Empty", source: "upload" });
     const none = await call(s.id, "plain");
     expect(none.status).toBe(409);
     expect((await none.json()).error).toBe("Nothing to download yet.");
@@ -141,7 +141,7 @@ describe("GET /api/sessions/[id]/download", () => {
     expect(ok.status).toBe(200);
     expect(ok.headers.get("Content-Type")).toContain("application/json");
     expect(await ok.json()).toEqual({ files: 7 });
-    const s = await createSession(h.db, { title: "Empty check", source: "upload" });
+    const s = await createSession(h.db, { ownerId: "owner", title: "Empty check", source: "upload" });
     const empty = await GET(new Request(`http://localhost/x?choice=plain&check=1`), { params: Promise.resolve({ id: s.id }) });
     expect(empty.status).toBe(409);
     expect((await empty.json()).error).toBe("Nothing to download yet.");
@@ -152,7 +152,7 @@ describe("GET /api/sessions/[id]/download", () => {
   });
 
   it("still serves what is stored after the video was removed (R30)", async () => {
-    const s = await createSession(h.db, { title: "Old", source: "upload" });
+    const s = await createSession(h.db, { ownerId: "owner", title: "Old", source: "upload" });
     await updateSession(h.db, s.id, { stage: "ready", language: "en", durationMs: 10_000, videoDeletedAt: new Date() });
     const clip = await createClip(h.db, { sessionId: s.id, ownerId: "owner", startMs: 0, endMs: 5000, actor: "user" });
     mkdirSync(path.join(h.root, s.id, "clips"), { recursive: true });
@@ -164,7 +164,7 @@ describe("GET /api/sessions/[id]/download", () => {
   });
 
   it("skips a track whose language code isn't a plain code instead of failing with a 500", async () => {
-    const s = await createSession(h.db, { title: "Odd language", source: "upload" });
+    const s = await createSession(h.db, { ownerId: "owner", title: "Odd language", source: "upload" });
     await updateSession(h.db, s.id, { stage: "ready", language: "en", durationMs: 10_000 });
     const clip = await createClip(h.db, { sessionId: s.id, ownerId: "owner", startMs: 0, endMs: 5000, actor: "user" });
     mkdirSync(path.join(h.root, s.id, "clips"), { recursive: true });

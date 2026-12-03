@@ -78,20 +78,20 @@ describe("library ask messages", () => {
 
 describe("listLibraryCandidates", () => {
   it("offers only the owner's ready sessions whose video is still there, newest first, with profile and card", async () => {
-    const old = await createSession(db, { title: "Old interview", source: "upload" });
+    const old = await createSession(db, { ownerId: "owner", title: "Old interview", source: "upload" });
     await updateSession(db, old.id, { stage: "ready", createdAt: new Date("2026-11-01T10:00:00Z") });
     await saveContextCard(db, old.id, card("A mayor on housing.", "2026"), 1);
     const v = await startAnalysisVersion(db, old.id, { profile: "interview", reason: "initial", models: {}, promptVersions: {} });
     await completeAnalysisVersion(db, v.id);
 
-    const fresh = await createSession(db, { title: "Debate", source: "youtube" });
+    const fresh = await createSession(db, { ownerId: "owner", title: "Debate", source: "youtube" });
     await updateSession(db, fresh.id, { stage: "ready" });
 
-    const removed = await createSession(db, { title: "Removed", source: "upload" });
+    const removed = await createSession(db, { ownerId: "owner", title: "Removed", source: "upload" });
     await updateSession(db, removed.id, { stage: "ready", videoDeletedAt: new Date() });
-    const processing = await createSession(db, { title: "Processing", source: "upload" });
+    const processing = await createSession(db, { ownerId: "owner", title: "Processing", source: "upload" });
     await updateSession(db, processing.id, { stage: "transcribing" });
-    const other = await createSession(db, { title: "Someone else's", source: "upload" });
+    const other = await createSession(db, { ownerId: "owner", title: "Someone else's", source: "upload" });
     await updateSession(db, other.id, { stage: "ready", ownerId: "someone" });
 
     const rows = await listLibraryCandidates(db, "owner", 10);
@@ -106,7 +106,7 @@ describe("listLibraryNotSearchable", () => {
   it("lists the owner's videos outside the candidates with why, newest first, never failed ones", async () => {
     const at = (min: number) => new Date(Date.UTC(2026, 10, 1, 10, min));
     const make = async (title: string, patch: Parameters<typeof updateSession>[2], min: number, ownerId?: string) => {
-      const s = await createSession(db, { title, source: "upload" });
+      const s = await createSession(db, { ownerId: "owner", title, source: "upload" });
       await updateSession(db, s.id, { ...patch, createdAt: at(min), ...(ownerId ? { ownerId } : {}) });
       return s;
     };

@@ -36,7 +36,7 @@ beforeEach(async () => {
   const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
   await pool.query("TRUNCATE sessions RESTART IDENTITY CASCADE");
   await pool.end();
-  s = await createSession(db, { title: "T", source: "upload" });
+  s = await createSession(db, { ownerId: "owner", title: "T", source: "upload" });
   const v = await startAnalysisVersion(db, s.id, { profile: "interview", reason: "r", models: {}, promptVersions: {} });
   analysisId = v.id;
 });
@@ -96,7 +96,7 @@ describe("personal moments and selections", () => {
     await setSelection(db, OWNER, a2!.id, "rejected");
     await setSelection(db, OWNER, b1!.id, "rejected");
     await setSelection(db, "someone-else", b1!.id, "approved");
-    const other = await createSession(db, { title: "Other", source: "upload" });
+    const other = await createSession(db, { ownerId: "owner", title: "Other", source: "upload" });
     const ov = await startAnalysisVersion(db, other.id, { profile: "interview", reason: "r", models: {}, promptVersions: {} });
     const [o1] = await saveMoments(db, ov.id, [row("o1")]);
     await setSelection(db, OWNER, o1!.id, "approved");
@@ -858,7 +858,7 @@ describe("merging clips", () => {
       await deleteClip(db, gone.id, "user");
       expect(await mergeClips(db, OWNER, [a.id, gone.id], "user")).toEqual({ ok: false, reason: "not_found" });
       expect(await mergeClips(db, "someone-else", [a.id, b.id], "user")).toEqual({ ok: false, reason: "not_found" });
-      const s2 = await createSession(db, { title: "T2", source: "upload" });
+      const s2 = await createSession(db, { ownerId: "owner", title: "T2", source: "upload" });
       const other = await createClip(db, { sessionId: s2.id, ownerId: OWNER, startMs: 20_000, endMs: 40_000, actor: "user" });
       expect(await mergeClips(db, OWNER, [a.id, other.id], "user")).toEqual({ ok: false, reason: "not_found" });
       expect(await mergeClips(db, OWNER, [a.id, b.id], "user")).toMatchObject({ ok: true });
@@ -996,7 +996,7 @@ describe("confirmClips remembered credit", () => {
   });
 
   it("ignores other sessions and clips without a credit", async () => {
-    const s2 = await createSession(db, { title: "Other", source: "upload" });
+    const s2 = await createSession(db, { ownerId: "owner", title: "Other", source: "upload" });
     const o = await createClip(db, { sessionId: s2.id, ownerId: OWNER, startMs: 0, endMs: 5_000, actor: "user" });
     await updateClip(db, o.id, { credit: "Elsewhere" }, "user");
     const a = await mom("A", 1_000, 9_000);
@@ -1020,7 +1020,7 @@ describe("listClipPreviews", () => {
     await createTrack(db, early.id, "de");
     await setClipRenderStatus(db, late.id, "done");
     await db.update(clips).set({ mergedMomentIds: [m!.id] }).where(eq(clips.id, late.id));
-    const s2 = await createSession(db, { title: "T2", source: "upload" });
+    const s2 = await createSession(db, { ownerId: "owner", title: "T2", source: "upload" });
     const other = await createClip(db, { sessionId: s2.id, ownerId: OWNER, startMs: 0, endMs: 9_000, actor: "user" });
 
     const out = await listClipPreviews(db, OWNER, [s.id, s2.id]);
@@ -1166,7 +1166,7 @@ describe("startAskQuestion", () => {
     expect(r!.answer.id).toBe(a!.id);
   });
   it("archiveAskConversation: refused while an answer is open, then archives the whole conversation once", async () => {
-    const own = await createSession(db, { title: "Archive", source: "upload" });
+    const own = await createSession(db, { ownerId: "owner", title: "Archive", source: "upload" });
     const ask = () => startAskQuestion(db, async () => {}, { sessionId: own.id, ownerId: OWNER, text: "Topics?", onEnqueueError: "rollback" });
     expect(await archiveAskConversation(db, OWNER, own.id)).toEqual({ error: "empty" });
     const first = (await ask())!;

@@ -1,10 +1,12 @@
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
+import { loadSessionFor, viewerMayRead } from "@/lib/access";
+import { requireUser } from "@/lib/currentUser";
 import { isUuid } from "@/lib/ids";
 import { errorResponse } from "@/lib/http";
 import { getServer } from "@/lib/server";
 import { contentDisposition, safeBaseName, subtitleText } from "@/lib/subtitleFiles";
-import { getClip, getMoment, listTracks } from "@digestor/core/server";
+import { getClip, getMoment, listTracks, type Session } from "@digestor/core/server";
 
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const LANG = "[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*";
@@ -79,10 +81,10 @@ async function clipTitle(clipId: string): Promise<string> {
  * SRT / VTT are rendered from the track's cues on every request, so they are always current (no file on disk). An
  * outdated track (built for an older cut, R27) has none: its times no longer match the clip.
  */
-async function subtitleResponse(sessionId: string, match: Match, download: boolean): Promise<Response> {
+async function subtitleResponse(session: Session, match: Match, download: boolean): Promise<Response> {
   const { db } = getServer();
   const clip = await getClip(db, match.clipId!);
-  if (!clip || clip.sessionId !== sessionId) return errorResponse(404, "Not found.");
+  if (!clip || clip.sessionId !== session.id || clip.ownerId !== session.ownerId) return errorResponse(404, "Not found.");
   const lang = match.lang!.toLowerCase();
   const track = (await listTracks(db, clip.id)).find((t) => t.language.toLowerCase() === lang);
   const text = track ? subtitleText(track, clip, match.ext as "srt" | "vtt") : null;
@@ -128,14 +130,24 @@ function fileStream(fullPath: string, range: { start: number; end: number }): Re
   });
 }
 
-/** GET /api/files/<sessionId>/<path…>[?download=1] — streams session media with HTTP Range support. */
+/**
+ * GET /api/files/<sessionId>/<path…>[?download=1] — streams session media with HTTP Range support. The session's owner
+ * reaches every allowed file; on a public session anyone signed in reaches the preview, audio, thumbnails and frames,
+ * never `clips/` (`viewerMayRead`) and never with `download=1`. Anything else is the same 404 as a missing file.
+ */
 export async function GET(req: Request, ctx: { params: Promise<{ id: string; file: string[] }> }): Promise<Response> {
+  const who = await requireUser(req);
+  if ("error" in who) return who.error;
   const { id, file: segments } = await ctx.params;
   const match = matchFile(segments);
   if (!isUuid(id) || !match) return errorResponse(404, "Not found.");
+  const found = await loadSessionFor(getServer().db, who.user, id, "read");
+  if ("error" in found || (found.access !== "owner" && !viewerMayRead(match.file))) return errorResponse(404, "Not found.");
 
   const download = new URL(req.url).searchParams.get("download") === "1";
-  if (match.kind === "subtitle") return subtitleResponse(id, match, download);
+  // Downloads are the owner's: a viewer may play the preview but never save it as an attachment.
+  if (download && found.access !== "owner") return errorResponse(404, "Not found.");
+  if (match.kind === "subtitle") return subtitleResponse(found.session, match, download);
 
   const { storage } = getServer();
   const fullPath = storage.pathOf(storage.key(id, match.file));

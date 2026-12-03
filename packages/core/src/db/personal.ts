@@ -1543,3 +1543,8 @@ export async function listProblemReports(db: Db, ownerId: string): Promise<Probl
     .where(eq(problemReports.ownerId, ownerId))
     .orderBy(desc(problemReports.createdAt), desc(problemReports.id));
 }
+
+/** Every user's reports, newest first (the admin's view). */
+export async function listAllProblemReports(db: Db): Promise<ProblemReport[]> {
+  return db.select().from(problemReports).orderBy(desc(problemReports.createdAt), desc(problemReports.id));
+}

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { InvalidYouTubeUrlError, parseYouTubeUrl } from "@digestor/core";
 import { createSession, deleteSession, linkRecord } from "@digestor/core/server";
+import { requireUser } from "@/lib/currentUser";
 import { errorResponse } from "@/lib/http";
 import { readLanguageInput, START_FAILED } from "@/lib/languageInput";
 import { readRecordInput } from "@/lib/recordInput";
@@ -13,6 +14,8 @@ const BodySchema = z.object({ url: z.string(), hint: z.string().optional(), goal
 
 /** POST /api/sessions/youtube { url, hint?, goal?, record?, chamber?, language? } — the worker downloads the video. */
 export async function POST(req: Request): Promise<Response> {
+  const who = await requireUser(req);
+  if ("error" in who) return who.error;
   const parsed = BodySchema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return errorResponse(400, "Paste a YouTube link.");
 
@@ -39,7 +42,7 @@ export async function POST(req: Request): Promise<Response> {
   // The title is the link until the download step fills in the real one.
   let sessionId: string | null = null;
   try {
-    const session = await createSession(db, { title: url, source: "youtube", sourceUrl: url, hint, goal: goalInput.goal, languageOverride: language.code });
+    const session = await createSession(db, { ownerId: who.user.id, title: url, source: "youtube", sourceUrl: url, hint, goal: goalInput.goal, languageOverride: language.code });
     sessionId = session.id;
     // The session row has to exist before its record can be linked (foreign key), so a link failure can't stop the session
     // from starting: log it and go on. The record stays optional: it can be linked from Who's who at any time.

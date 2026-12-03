@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { JOB_OPTIONS, QUEUES, recordRefDate, type RecordRef } from "@digestor/core";
 import { acceptSuggestedRecord, dismissSuggestedRecord, getSession, revertAcceptedRecord, getSessionRecord, getTranscript, linkRecord } from "@digestor/core/server";
+import { loadSessionFor } from "@/lib/access";
+import { requireUser } from "@/lib/currentUser";
 import { errorResponse } from "@/lib/http";
 import { isUuid } from "@/lib/ids";
 import { t } from "@/lib/i18n";
@@ -15,11 +17,14 @@ const BodySchema = z.object({ ref: z.string(), chamber: z.unknown().optional() }
 const ActionSchema = z.object({ action: z.enum(["accept", "dismiss"]), ref: z.object({ chamber: z.string() }).passthrough() }).strict();
 
 /** GET /api/sessions/[id]/record — `{ status, error, chamber, date, url, retryAt }` of the linked record (date as the house's country writes it: MM/DD/YYYY for the US houses, DD/MM/YYYY elsewhere, null for a ref without one; retryAt ISO or null; a `suggested` row adds its `ref`), or null when none is linked. Who's who polls it. */
-export async function GET(_request: Request, ctx: Ctx): Promise<Response> {
+export async function GET(request: Request, ctx: Ctx): Promise<Response> {
+  const who = await requireUser(request);
+  if ("error" in who) return who.error;
   const { id } = await ctx.params;
   if (!isUuid(id)) return errorResponse(404, "Session not found.");
   const { db } = getServer();
-  if (!(await getSession(db, id))) return errorResponse(404, "Session not found.");
+  const found = await loadSessionFor(db, who.user, id, "read");
+  if ("error" in found) return found.error;
   const row = await getSessionRecord(db, id);
   if (!row) return Response.json(null);
   return Response.json({ status: row.status, error: row.error, chamber: row.ref.chamber, date: recordRefDate(row.ref), url: row.ref.url, retryAt: row.retryAt?.toISOString() ?? null, ...(row.status === "suggested" ? { ref: row.ref } : {}) });
@@ -32,8 +37,12 @@ export async function GET(_request: Request, ctx: Ctx): Promise<Response> {
  * `match_record` step picks the row up. Works after the video was removed: names need no video.
  */
 export async function POST(request: Request, ctx: Ctx): Promise<Response> {
+  const who = await requireUser(request);
+  if ("error" in who) return who.error;
   const { id } = await ctx.params;
   if (!isUuid(id)) return errorResponse(404, "Session not found.");
+  const owned = await loadSessionFor(getServer().db, who.user, id, "write");
+  if ("error" in owned) return owned.error;
   const body: unknown = await request.json().catch(() => null);
   const act = ActionSchema.safeParse(body);
   if (act.success) return suggestion(id, act.data.action, act.data.ref as unknown as RecordRef);
@@ -46,7 +55,6 @@ export async function POST(request: Request, ctx: Ctx): Promise<Response> {
   if (!ref) return errorResponse(400, t("record.invalid"));
 
   const { db, boss } = getServer();
-  if (!(await getSession(db, id))) return errorResponse(404, "Session not found.");
   // Link first, then look for the transcript: a link made just as transcription finishes is seen by the job or by the graph.
   await linkRecord(db, id, ref);
   if (await getTranscript(db, id)) {

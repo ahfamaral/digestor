@@ -30,7 +30,7 @@ afterAll(async () => {
 });
 
 async function seed(language: string) {
-  const s = await createSession(db, { title: "T", source: "upload" });
+  const s = await createSession(db, { ownerId: "owner", title: "T", source: "upload" });
   await updateSession(db, s.id, { language: "en" });
   await saveTranscript(db, s.id, { language: "en", languageConfidence: 1, durationMs: 60_000, words });
   const clip = await createClip(db, { sessionId: s.id, ownerId: "owner", startMs: 9_000, endMs: 15_000, actor: "user" });
@@ -94,7 +94,7 @@ describe("prepareTrack guards", () => {
     expect((await getTrack(db, track.id))!.cues[0]!.text).toBe("Edited");
   });
   it("a clip with no speech fails the track with a friendly message", async () => {
-    const s = await createSession(db, { title: "Quiet", source: "upload" });
+    const s = await createSession(db, { ownerId: "owner", title: "Quiet", source: "upload" });
     await updateSession(db, s.id, { language: "en" });
     await saveTranscript(db, s.id, { language: "en", languageConfidence: 1, durationMs: 60_000, words });
     const clip = await createClip(db, { sessionId: s.id, ownerId: "owner", startMs: 40_000, endMs: 45_000, actor: "user" });

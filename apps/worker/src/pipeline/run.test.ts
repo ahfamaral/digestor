@@ -138,8 +138,8 @@ const testChroma = new ChromaClient({ host: new URL(process.env.CHROMA_URL ?? "h
 
 async function setup(o: Setup = {}) {
   const session = o.youtube
-    ? await createSession(db, { title: "YouTube video", source: "youtube", sourceUrl: "https://www.youtube.com/watch?v=abc" })
-    : await createSession(db, { title: "Upload", source: "upload" });
+    ? await createSession(db, { ownerId: "owner", title: "YouTube video", source: "youtube", sourceUrl: "https://www.youtube.com/watch?v=abc" })
+    : await createSession(db, { ownerId: "owner", title: "Upload", source: "upload" });
   if (!o.youtube) {
     const originalKey = storage.key(session.id, "original.mp4");
     await copyFile(o.fixture ?? LONG, storage.resolve(originalKey));
@@ -1368,7 +1368,7 @@ describe("name_speakers", () => {
     const first = unique();
     const { sessionId, deps } = await setup({ analysis: withCaptions([captionOf(first), captionOf(first)]) });
     await saveTranscript(db, sessionId, transcript);
-    const p = await createCustomPerson(db, { displayName: first, createdBy: "caption" });
+    const p = await createCustomPerson(db, { displayName: first, createdBy: "owner" });
     await replaceAiAttributions(db, sessionId, "caption", [
       { speakerId: "A", startMs: null, endMs: null, personId: p.id, status: "rejected", confidence: 1, evidence: { kind: "caption", frameKey: "k", text: "t", atMs: 1 } },
     ]);

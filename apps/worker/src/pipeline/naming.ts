@@ -1,6 +1,6 @@
 import { access, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { CHAMBERS, PROFILES, formatRecordDate, chamberThresholds, closeMatches, normaliseName, personAt, turnsOf, type Attribution, type ChamberId, type ContextCard, type Fact, type Participant, type Person, type RecordRef, type Resolution, type Word } from "@digestor/core";
+import { CHAMBERS, OWNER_ID, PROFILES, formatRecordDate, chamberThresholds, closeMatches, normaliseName, personAt, turnsOf, type Attribution, type ChamberId, type ContextCard, type Fact, type Participant, type Person, type RecordRef, type Resolution, type Word } from "@digestor/core";
 import {
   backdateNamesToCard,
   claimRecordFetch,
@@ -123,6 +123,11 @@ function stripTitle(name: string, chamber: ChamberId): string {
 
 const tokenCount = (name: string) => normaliseName(name).split(" ").filter(Boolean).length;
 
+/** The user whose custom persons a session's names are found among and created as (its owner). */
+export async function sessionOwner(db: Db, sessionId: string): Promise<string> {
+  return (await getSession(db, sessionId))?.ownerId ?? OWNER_ID;
+}
+
 /**
  * The context card's grounded names become `proposed` attributions (transcript or metadata). Never a human row:
  * a human confirms a proposal in Who's who. Voices a human already named (or made anonymous) are left alone.
@@ -130,6 +135,8 @@ const tokenCount = (name: string) => normaliseName(name).split(" ").filter(Boole
  */
 export async function importContextNames(db: Db, sessionId: string, card: ContextCard): Promise<void> {
   const current = await listAttributions(db, sessionId);
+  // Custom persons belong to the session's owner: found among theirs (and official ones), created as theirs.
+  const ownerId = await sessionOwner(db, sessionId);
   const words = (await getTranscript(db, sessionId))?.words;
   // The record's house decides which titles are stripped (record rows without a link row are Brazilian ones from before Plan 4).
   const recordChamber = (await getSessionRecord(db, sessionId))?.ref.chamber ?? "camara";
@@ -149,7 +156,7 @@ export async function importContextNames(db: Db, sessionId: string, card: Contex
     const captionRow = current.find((a) => a.source === "caption" && a.status === "proposed" && wholeVoice(a) && a.speakerId === p.speakerId && a.personId);
     const captionPerson = !person && captionRow ? await closeUnique(name, await getPersons(db, [captionRow.personId!])) : null;
     if (captionPerson && tokenCount(captionPerson.displayName) >= tokenCount(name)) person = captionPerson; // the fuller name wins; ties keep the caption's person
-    person ??= (await findPersonByName(db, name)) ?? (await createCustomPerson(db, { displayName: name, createdBy: "transcript" }));
+    person ??= (await findPersonByName(db, name, ownerId)) ?? (await createCustomPerson(db, { displayName: name, createdBy: ownerId }));
     if (captionPerson && person.id !== captionPerson.id) repoint.set(p.speakerId, person.id); // the context name is the fuller one
     const source = p.name.source === "metadata" ? "metadata" : "transcript"; // a human hint or answer is still only a proposal
     bySource[source].push({
@@ -306,9 +313,9 @@ export async function importNamesForOldSessions(db: Db, ids?: string[]): Promise
  * person already proposed for the same voice whose name contains it; otherwise a custom person is created.
  * Re-running finds the person it created before, by name.
  */
-async function personForVote(db: Db, vote: CaptionVote, current: Attribution[]): Promise<Person> {
+async function personForVote(db: Db, vote: CaptionVote, current: Attribution[], ownerId: string): Promise<Person> {
   const name = titleCaseName(vote.name);
-  const byName = await findPersonByName(db, name);
+  const byName = await findPersonByName(db, name, ownerId);
   if (byName) return byName;
   const ids = new Set(
     current
@@ -317,7 +324,7 @@ async function personForVote(db: Db, vote: CaptionVote, current: Attribution[]):
   );
   const close = closeUnique(name, await getPersons(db, [...ids]));
   if (close) return close;
-  return createCustomPerson(db, { displayName: name, createdBy: "caption" });
+  return createCustomPerson(db, { displayName: name, createdBy: ownerId });
 }
 
 /**
@@ -363,11 +370,12 @@ async function writeCaptionRows(deps: PipelineDeps, sessionId: string, reads: Aw
   const { db } = deps;
   const current = await listAttributions(db, sessionId);
   const rejected = current.filter((a) => a.source === "caption" && a.status === "rejected");
+  const ownerId = await sessionOwner(db, sessionId);
   const rows: NewAiAttribution[] = [];
   for (const vote of captionVotes(reads)) {
     const res = resolveWhole(current, vote.speakerId);
     if (res.kind === "anonymous" || (res.kind === "named" && res.attribution.source === "human")) continue;
-    const person = await personForVote(db, vote, current);
+    const person = await personForVote(db, vote, current, ownerId);
     if (isRejected(rejected, { speakerId: vote.speakerId, personId: person.id })) continue;
     rows.push({
       speakerId: vote.speakerId, startMs: null, endMs: null, personId: person.id, status: "proposed",

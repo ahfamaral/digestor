@@ -69,7 +69,7 @@ describe("charge", () => {
   });
   it("entries outlive their session", async () => {
     const a = await approved(1);
-    const s = await createSession(db, { title: "T", source: "upload" });
+    const s = await createSession(db, { ownerId: "owner", title: "T", source: "upload" });
     const r = await charge(db, { userId: a, action: "upload", usd: 0.3, sessionId: s.id });
     expect(r.ok).toBe(true);
     await deleteSession(db, s.id);
@@ -90,7 +90,7 @@ describe("refunds", () => {
   });
   it("settle refunds the unused part once; an early-failure refund then gives back the rest", async () => {
     const a = await approved(1);
-    const s = await createSession(db, { title: "T", source: "upload" });
+    const s = await createSession(db, { ownerId: "owner", title: "T", source: "upload" });
     await charge(db, { userId: a, action: "upload", usd: 0.71, sessionId: s.id });
     await settleReservation(db, s.id, 0.2);
     await settleReservation(db, s.id, 0.2);
@@ -102,7 +102,7 @@ describe("refunds", () => {
   });
   it("a full refund first blocks nothing but never exceeds the charge", async () => {
     const a = await approved(1);
-    const s = await createSession(db, { title: "T", source: "youtube" });
+    const s = await createSession(db, { ownerId: "owner", title: "T", source: "youtube" });
     await charge(db, { userId: a, action: "youtube", usd: 0.71, sessionId: s.id });
     await refundReservation(db, s.id, "failed early");
     await settleReservation(db, s.id, 0.2);
@@ -110,7 +110,7 @@ describe("refunds", () => {
   });
   it("settle with the cost at or above the reservation writes a marker; a later settle is a no-op", async () => {
     const a = await approved(1);
-    const s = await createSession(db, { title: "T", source: "upload" });
+    const s = await createSession(db, { ownerId: "owner", title: "T", source: "upload" });
     await charge(db, { userId: a, action: "upload", usd: 0.3, sessionId: s.id });
     await settleReservation(db, s.id, 0.5);
     expect(await db.select().from(creditEntries).where(eq(creditEntries.key, `settle:${s.id}`))).toHaveLength(1);
@@ -119,7 +119,7 @@ describe("refunds", () => {
   });
   it("settle rejects a non-finite cost, writes nothing, and a later valid settle still works", async () => {
     const a = await approved(1);
-    const s = await createSession(db, { title: "T", source: "upload" });
+    const s = await createSession(db, { ownerId: "owner", title: "T", source: "upload" });
     await charge(db, { userId: a, action: "upload", usd: 0.71, sessionId: s.id });
     await expect(settleReservation(db, s.id, NaN)).rejects.toThrow();
     await expect(settleReservation(db, s.id, Infinity)).rejects.toThrow();
@@ -129,13 +129,13 @@ describe("refunds", () => {
     expect(await creditBalance(db, a)).toBe(0.8);
   });
   it("settle does nothing with no reservation", async () => {
-    const s = await createSession(db, { title: "T", source: "upload" });
+    const s = await createSession(db, { ownerId: "owner", title: "T", source: "upload" });
     await settleReservation(db, s.id, 0.1);
     expect(await db.select().from(creditEntries)).toHaveLength(0);
   });
   it("refundCharge after settle tops up to the full charge, never more", async () => {
     const a = await approved(1);
-    const s = await createSession(db, { title: "T", source: "upload" });
+    const s = await createSession(db, { ownerId: "owner", title: "T", source: "upload" });
     const r = await charge(db, { userId: a, action: "upload", usd: 0.71, sessionId: s.id });
     if (!r.ok) throw new Error("charge");
     await settleReservation(db, s.id, 0.2);
@@ -147,7 +147,7 @@ describe("refunds", () => {
   });
   it("refundCharge first, then settle, changes nothing more", async () => {
     const a = await approved(1);
-    const s = await createSession(db, { title: "T", source: "upload" });
+    const s = await createSession(db, { ownerId: "owner", title: "T", source: "upload" });
     const r = await charge(db, { userId: a, action: "upload", usd: 0.71, sessionId: s.id });
     if (!r.ok) throw new Error("charge");
     await refundCharge(db, r.entryId, "x");
@@ -160,7 +160,7 @@ describe("refunds", () => {
   });
   it("concurrent settle and full refund end at the full charge back", async () => {
     const a = await approved(1);
-    const s = await createSession(db, { title: "T", source: "upload" });
+    const s = await createSession(db, { ownerId: "owner", title: "T", source: "upload" });
     await charge(db, { userId: a, action: "upload", usd: 0.71, sessionId: s.id });
     await Promise.all([settleReservation(db, s.id, 0.2), refundReservation(db, s.id, "x"), settleReservation(db, s.id, 0.2)]);
     expect(await creditBalance(db, a)).toBe(1);

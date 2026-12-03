@@ -32,7 +32,7 @@ d("sweepStaleSessions", () => {
   });
 
   async function seed(stage: Stage, ageMin: number) {
-    const s = await createSession(db, { source: "upload", title: "sweep" });
+    const s = await createSession(db, { ownerId: "owner", source: "upload", title: "sweep" });
     await updateSession(db, s.id, { stage });
     // updateSession always stamps updated_at = now(), so age the row directly.
     await db.execute(sql`update sessions set updated_at = ${new Date(Date.now() - ageMin * MIN).toISOString()}::timestamptz where id = ${s.id}`);
@@ -124,12 +124,12 @@ d("sweepStaleJobRows (R32)", () => {
     await db.execute(sql`insert into pgboss.job (name, data, state) values (${queue}, ${data}::jsonb, ${state}::pgboss.job_state)`);
   }
   async function clipIn() {
-    const s = await createSession(db, { source: "upload", title: "rows" });
+    const s = await createSession(db, { ownerId: "owner", source: "upload", title: "rows" });
     return createClip(db, { sessionId: s.id, ownerId: "owner", startMs: 0, endMs: 30_000, actor: "user" });
   }
 
   it("fails stuck translations, tracks, renders and burns older than 30 min with no live job", async () => {
-    const s = await createSession(db, { source: "upload", title: "rows" });
+    const s = await createSession(db, { ownerId: "owner", source: "upload", title: "rows" });
     const v = await startAnalysisVersion(db, s.id, { profile: "general", reason: "initial", models: {}, promptVersions: {} });
     await requestTranslation(db, v.id, "pt", "briefing");
     await requestTranslation(db, v.id, "de", "briefing");
@@ -181,7 +181,7 @@ d("sweepStaleJobRows (R32)", () => {
   });
 
   it("sweep fails a stuck find-more request (pending or running, 30 min, no live job)", async () => {
-    const s = await createSession(db, { source: "upload", title: "rows" });
+    const s = await createSession(db, { ownerId: "owner", source: "upload", title: "rows" });
     const v = await startAnalysisVersion(db, s.id, { profile: "general", reason: "initial", models: {}, promptVersions: {} });
     const [a, b, c, fresh] = await Promise.all(["A", "B", "C", "D"].map((n) => createCustomPerson(db, { displayName: n, createdBy: "t" })));
     const rows = [];
@@ -223,7 +223,7 @@ d("sweepStaleJobRows (R32)", () => {
     const ref = { chamber: "senado" as const, date: "2026-09-02", sessionCode: null, url: "https://x" };
     const ids: string[] = [];
     for (const n of ["a", "b", "c", "d", "e"]) {
-      const s = await createSession(db, { source: "upload", title: `rec ${n}` });
+      const s = await createSession(db, { ownerId: "owner", source: "upload", title: `rec ${n}` });
       await linkRecord(db, s.id, ref);
       ids.push(s.id);
     }
@@ -244,7 +244,7 @@ d("sweepStaleJobRows (R32)", () => {
     const ref = { chamber: "senado" as const, date: "2026-09-02", sessionCode: null, url: "https://x" };
     const ids: string[] = [];
     for (const status of ["waiting", "suggested"]) {
-      const s = await createSession(db, { source: "upload", title: status });
+      const s = await createSession(db, { ownerId: "owner", source: "upload", title: status });
       await linkRecord(db, s.id, ref);
       await db.execute(sql`update session_records set status = ${status}, updated_at = ${ago(600)}::timestamptz where session_id = ${s.id}`);
       ids.push(s.id);
@@ -255,7 +255,7 @@ d("sweepStaleJobRows (R32)", () => {
 
   it("sweep fails a stuck Ask answer (pending or running, 30 min, no live ask.run job nor ask.resume job for its actions)", async () => {
     const { addAskMessage, claimAskMessage, createToolApproval, getAskMessage } = await import("@digestor/core/server");
-    const s = await createSession(db, { source: "upload", title: "ask stuck" });
+    const s = await createSession(db, { ownerId: "owner", source: "upload", title: "ask stuck" });
     await updateSession(db, s.id, { stage: "ready" });
     const add = () => addAskMessage(db, { sessionId: s.id, ownerId: "owner", role: "assistant", text: "", status: "pending" });
     const pending = await add();
@@ -284,7 +284,7 @@ d("sweepStaleJobRows (R32)", () => {
 
   it("an Ask answer waiting for approval is not job-owned: the sweep leaves it and its action alone however old", async () => {
     const { addAskMessage, createToolApproval, getAskMessage, getAskAction } = await import("@digestor/core/server");
-    const s = await createSession(db, { source: "upload", title: "ask waiting" });
+    const s = await createSession(db, { ownerId: "owner", source: "upload", title: "ask waiting" });
     await updateSession(db, s.id, { stage: "ready" });
     const msg = await addAskMessage(db, { sessionId: s.id, ownerId: "owner", role: "assistant", text: "", status: "running" });
     const action = await createToolApproval(db, msg.id, { step: 1, calls: [{ id: "c1", name: "propose_clip", args: {}, summary: "Make a clip" }] });
@@ -298,7 +298,7 @@ d("sweepStaleJobRows (R32)", () => {
   it("an accepted suggestion waiting at the context check stays pending; the same row on a ready session with no job fails", async () => {
     const ref = { chamber: "senado" as const, date: "2026-09-02", sessionCode: null, url: "https://x" };
     const mk = async (stage: "awaiting_context" | "ready") => {
-      const s = await createSession(db, { source: "upload", title: stage });
+      const s = await createSession(db, { ownerId: "owner", source: "upload", title: stage });
       await updateSession(db, s.id, { stage });
       await linkRecord(db, s.id, ref);
       await db.execute(sql`update session_records set updated_at = ${ago(45)}::timestamptz where session_id = ${s.id}`);
@@ -313,7 +313,7 @@ d("sweepStaleJobRows (R32)", () => {
 
   it("a stuck proxy row with no live job is failed and the session settled", async () => {
     const mk = async (patch: { stage: Stage; status: "pending" | "running"; ageMin: number }) => {
-      const s = await createSession(db, { source: "upload", title: "proxy" });
+      const s = await createSession(db, { ownerId: "owner", source: "upload", title: "proxy" });
       await requestProxy(db, s.id);
       if (patch.status === "running") await claimProxy(db, s.id);
       await updateSession(db, s.id, { stage: patch.stage });
@@ -336,7 +336,7 @@ d("sweepStaleJobRows (R32)", () => {
   });
 
   it("a stuck proxy row with a done copy is left alone", async () => {
-    const s = await createSession(db, { source: "upload", title: "proxy done" });
+    const s = await createSession(db, { ownerId: "owner", source: "upload", title: "proxy done" });
     await updateSession(db, s.id, { proxyStatus: "done", proxyKey: "k", stage: "ready" });
     await db.execute(sql`update sessions set updated_at = ${ago(500)}::timestamptz where id = ${s.id}`);
     await sweepStaleJobRows(db);
@@ -344,7 +344,7 @@ d("sweepStaleJobRows (R32)", () => {
   });
 
   it("a re-requested translation counts as fresh (its job is about to be sent)", async () => {
-    const s = await createSession(db, { source: "upload", title: "rows" });
+    const s = await createSession(db, { ownerId: "owner", source: "upload", title: "rows" });
     const v = await startAnalysisVersion(db, s.id, { profile: "general", reason: "initial", models: {}, promptVersions: {} });
     await requestTranslation(db, v.id, "pt", "briefing");
     await db.execute(sql`update translations set status = 'failed', updated_at = ${ago(300)}::timestamptz where analysis_id = ${v.id}`);

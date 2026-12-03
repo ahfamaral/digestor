@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { createSession, deleteSession, linkRecord, speechClipSource } from "@digestor/core/server";
+import { requireUser } from "@/lib/currentUser";
 import { errorResponse } from "@/lib/http";
 import { START_FAILED } from "@/lib/languageInput";
 import { sendStart } from "@/lib/jobs";
@@ -31,6 +32,8 @@ function cookieValue(req: Request, name: string): string | undefined {
  * a part over 60 minutes is refused (422).
  */
 export async function POST(req: Request): Promise<Response> {
+  const signedIn = await requireUser(req);
+  if ("error" in signedIn) return signedIn.error;
   const locale = monitorLocale(cookieValue(req, MONITOR_LANG_COOKIE), req.headers.get("accept-language"));
   if (!monitorClipEnabled()) return errorResponse(403, tm(locale, "clip.disabled"));
   const parsed = BodySchema.safeParse(await req.json().catch(() => null));
@@ -51,6 +54,7 @@ export async function POST(req: Request): Promise<Response> {
   let sessionId: string | null = null;
   try {
     const session = await createSession(db, {
+      ownerId: signedIn.user.id,
       title: `${who}, Câmara plenary, ${day}`,
       source: "youtube",
       sourceUrl: url,

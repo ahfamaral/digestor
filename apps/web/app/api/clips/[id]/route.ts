@@ -3,6 +3,7 @@ import {
   InvalidTimestampError, SubtitlePositionSchema, SubtitleStyleSchema, endsSentence, findBoundaries, freeEdges, parseTimestamp, snapEdges, snapRange,
 } from "@digestor/core";
 import { getTranscript, updateClip, type ClipPatch } from "@digestor/core/server";
+import { requireUser } from "@/lib/currentUser";
 import { errorResponse } from "@/lib/http";
 import { isUuid } from "@/lib/ids";
 import { frozenError, midSentenceFor, readyClip } from "@/lib/personal";
@@ -36,6 +37,8 @@ const NOTHING_TO_EXTEND = "There is no later sentence to extend to.";
  * Once the video is removed, everything but the acknowledgements answers 409.
  */
 export async function PATCH(request: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> {
+  const who = await requireUser(request);
+  if ("error" in who) return who.error;
   const { id } = await ctx.params;
   if (!isUuid(id)) return errorResponse(404, "Clip not found.");
   let raw: unknown;
@@ -49,7 +52,7 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
   const body = parsed.data;
 
   const { db } = getServer();
-  const found = await readyClip(db, id);
+  const found = await readyClip(db, who.user, id, "write");
   if ("error" in found) return found.error;
   const { clip, session } = found;
   // R30: after the video is removed only the acknowledgements may change.

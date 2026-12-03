@@ -1,9 +1,10 @@
 import { z } from "zod";
-import { JOB_OPTIONS, OWNER_ID, QUEUES, exportChecklist, speakersInRange } from "@digestor/core";
+import { JOB_OPTIONS, QUEUES, exportChecklist, speakersInRange } from "@digestor/core";
 import {
   claimClipRender, claimTrackBurn, getMoment, getTranscript, listAttributions, listClips, listSelections, listTracks, setClipRenderStatus,
   setTrackBurnStatus,
 } from "@digestor/core/server";
+import { requireUser } from "@/lib/currentUser";
 import { errorResponse } from "@/lib/http";
 import { isUuid } from "@/lib/ids";
 import { QUEUE_FAILED, VIDEO_REMOVED, readySession, sendMomentCheckQuietly } from "@/lib/personal";
@@ -20,6 +21,8 @@ const BodySchema = z.object({ clipIds: z.array(z.string().uuid()).min(1).max(200
  * listed in `blocked`; when nothing at all can be exported the answer is 400.
  */
 export async function POST(request: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> {
+  const who = await requireUser(request);
+  if ("error" in who) return who.error;
   const { id } = await ctx.params;
   if (!isUuid(id)) return errorResponse(404, "Session not found.");
   let raw: unknown;
@@ -32,18 +35,18 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
   if (!parsed.success) return errorResponse(400, "Choose at least one clip to export.");
 
   const { db, boss } = getServer();
-  const ready = await readySession(db, id);
+  const ready = await readySession(db, who.user, id, "write");
   if ("error" in ready) return ready.error;
   const { session } = ready;
   if (session.videoDeletedAt) return errorResponse(409, VIDEO_REMOVED);
 
-  const all = new Map((await listClips(db, OWNER_ID, id)).map((c) => [c.id, c]));
+  const all = new Map((await listClips(db, who.user.id, id)).map((c) => [c.id, c]));
   const wanted = [...new Set(parsed.data.clipIds)].map((cid) => all.get(cid));
   if (wanted.some((c) => c === undefined)) return errorResponse(400, "Choose clips from this video.");
   const profile = asProfile(session.profile);
 
   // attributions, transcript words and selections are read once for all clips
-  const [atts, transcript, selections] = await Promise.all([listAttributions(db, id), getTranscript(db, id), listSelections(db, OWNER_ID, id)]);
+  const [atts, transcript, selections] = await Promise.all([listAttributions(db, id), getTranscript(db, id), listSelections(db, who.user.id, id)]);
   const words = transcript?.words ?? [];
 
   const blocked: { clipId: string; failing: string[] }[] = [];

@@ -1,8 +1,9 @@
-import { JOB_OPTIONS, OWNER_ID, QUEUES, VIDEO_REMOVED, cutsMidSentence, findBoundaries, type Range } from "@digestor/core";
+import { JOB_OPTIONS, QUEUES, VIDEO_REMOVED, cutsMidSentence, findBoundaries, type Range } from "@digestor/core";
 import {
-  claimMomentCheck, getAnalysisVersion, getClip, getClipAny, getMoment, getSession, getTranscript, releaseMomentCheck, type Clip, type Db,
-  type Session,
+  claimMomentCheck, getAnalysisVersion, getClip, getClipAny, getMoment, getTranscript, releaseMomentCheck, type Clip, type Db, type Session,
 } from "@digestor/core/server";
+import { loadSessionFor, type Access, type AccessMode } from "./access";
+import type { CurrentUser } from "./currentUser";
 import { errorResponse } from "./http";
 import type { JobSender } from "./server";
 
@@ -10,28 +11,42 @@ export const NOT_READY = "This video isn't ready yet.";
 export { VIDEO_REMOVED };
 export const QUEUE_FAILED = "Couldn't queue the job. Please try again.";
 
-/** The session when it exists and is `ready`; otherwise the error response to return (404 / 409). */
-export async function readySession(db: Db, sessionId: string): Promise<{ session: Session } | { error: Response }> {
-  const session = await getSession(db, sessionId);
-  if (!session) return { error: errorResponse(404, "Session not found.") };
-  if (session.stage !== "ready") return { error: errorResponse(409, NOT_READY) };
-  return { session };
+/**
+ * The session when the user reaches it in `mode` (see `loadSessionFor`) and it is `ready`; otherwise the error
+ * response to return (404 when missing or not theirs, 409 while not ready).
+ */
+export async function readySession(
+  db: Db,
+  user: CurrentUser,
+  sessionId: string,
+  mode: AccessMode,
+): Promise<{ session: Session; access: Access } | { error: Response }> {
+  const found = await loadSessionFor(db, user, sessionId, mode);
+  if ("error" in found) return found;
+  if (found.session.stage !== "ready") return { error: errorResponse(409, NOT_READY) };
+  return found;
 }
 
 /**
- * The caller's clip and its session when the clip exists (live, or deleted too with `includeDeleted`), belongs to
- * the owner, and the session is `ready`; otherwise the error response (404 / 409).
+ * The clip and its session when the clip exists (live, or deleted too with `includeDeleted`), belongs to the session's
+ * owner, the user reaches that session in `mode` (`"write"`: the owner; `"read"`: also a viewer of a public session),
+ * and the session is `ready`; otherwise the error response (404 "Clip not found." / 409).
  */
 export async function readyClip(
   db: Db,
+  user: CurrentUser,
   clipId: string,
+  mode: AccessMode,
   opts: { includeDeleted?: boolean } = {},
-): Promise<{ clip: Clip; session: Session } | { error: Response }> {
+): Promise<{ clip: Clip; session: Session; access: Access } | { error: Response }> {
   const clip = await (opts.includeDeleted ? getClipAny(db, clipId) : getClip(db, clipId));
-  if (!clip || clip.ownerId !== OWNER_ID) return { error: errorResponse(404, "Clip not found.") };
-  const ready = await readySession(db, clip.sessionId);
-  if ("error" in ready) return ready.error.status === 404 ? { error: errorResponse(404, "Clip not found.") } : ready;
-  return { clip, session: ready.session };
+  const notFound = { error: errorResponse(404, "Clip not found.") };
+  if (!clip) return notFound;
+  const ready = await readySession(db, user, clip.sessionId, mode);
+  if ("error" in ready) return ready.error.status === 404 ? notFound : ready;
+  // The personal layer of someone else (never shown, not even on a public session).
+  if (clip.ownerId !== ready.session.ownerId) return notFound;
+  return { clip, session: ready.session, access: ready.access };
 }
 
 /** The moment's session id, or null when the moment (or its analysis) doesn't exist. */

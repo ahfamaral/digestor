@@ -23,13 +23,13 @@ beforeEach(async () => {
 
 describe("listSpendingRows", () => {
   it("gives each session its length, transcript and analysis usages", async () => {
-    const a = await createSession(db, { title: "A", source: "upload" });
+    const a = await createSession(db, { ownerId: "owner", title: "A", source: "upload" });
     await updateSession(db, a.id, { durationMs: 3_600_000 });
     await saveTranscript(db, a.id, { language: "en", languageConfidence: 1, durationMs: 3_500_000, words: [] });
     const v1 = await startAnalysisVersion(db, a.id, META);
     await completeAnalysisVersion(db, v1.id, { usage: USAGE });
     await startAnalysisVersion(db, a.id, META);
-    const b = await createSession(db, { title: "B", source: "youtube" });
+    const b = await createSession(db, { ownerId: "owner", title: "B", source: "youtube" });
 
     const rows = await listSpendingRows(db);
     const ra = rows.find((r) => r.sessionId === a.id)!;

@@ -52,7 +52,7 @@ let close: () => Promise<void>;
 beforeAll(() => ({ db, close } = createDb(process.env.TEST_DATABASE_URL!)));
 afterAll(() => close());
 
-const newSession = async () => (await createSession(db, { title: "t", source: "upload" })).id;
+const newSession = async () => (await createSession(db, { ownerId: "owner", title: "t", source: "upload" })).id;
 
 describe("importContextNames", () => {
   it("proposes grounded names with their source", async () => {
@@ -322,7 +322,7 @@ describe("record projection (a voice the record matched)", () => {
     await importContextNames(db, id, cardWith({ A: fact(`Senadora Zuleica`, "video", "a Senadora Tereza") }));
     const atts = await listAttributions(db, id);
     expect(atts.find((a) => a.source === "transcript")).toBeUndefined(); // no whole-voice row for a voice the record named
-    expect(await findPersonByName(db, "Senadora Zuleica")).toBeNull();
+    expect(await findPersonByName(db, "Senadora Zuleica", "owner")).toBeNull();
     expect(personAt(atts, "A", 1000)).toMatchObject({ kind: "named", personId: senator.id, confirmed: true });
     // and the prompt card carries the official name
     const card = await promptCard(db, id, cardWith({ A: fact(`Senadora Zuleica`, "video", "x") }));
@@ -339,7 +339,7 @@ describe("record projection (a voice the record matched)", () => {
     await importContextNames(db, id, cardWith({ A: fact(`Rep. ${tag}`, "video", "Rep.") }));
     const atts = await listAttributions(db, id);
     expect(atts.find((a) => a.source === "transcript")).toBeUndefined();
-    expect(await findPersonByName(db, `Rep. ${tag}`)).toBeNull();
+    expect(await findPersonByName(db, `Rep. ${tag}`, "owner")).toBeNull();
   });
 
   it("importContextNames: a context name for a different person on a record-matched voice is still imported", async () => {
@@ -394,7 +394,7 @@ describe("runRecordStep through a connector", () => {
   };
 
   it("a connector registered for the Bundestag drives the run: persons by idSystem, evidence with chamber and date", async () => {
-    const s = await createSession(db, { source: "upload", title: "Bundestag" });
+    const s = await createSession(db, { ownerId: "owner", source: "upload", title: "Bundestag" });
     await saveTranscript(db, s.id, transcriptOfSpeeches());
     await linkRecord(db, s.id, { chamber: "bundestag", period: 21, sitting: 50, date: "2026-10-16", url: "https://www.bundestag.de/x" });
     await runRecordStep({ db, storage: new LocalStorage(root), connectors: { bundestag: fakeBundestag() } }, s.id);
@@ -408,7 +408,7 @@ describe("runRecordStep through a connector", () => {
   });
 
   it("a non-evaluated house (US Senate): a transcript name and the record person of the same name name the voice, no conflict", async () => {
-    const s = await createSession(db, { source: "upload", title: "US Senate" });
+    const s = await createSession(db, { ownerId: "owner", source: "upload", title: "US Senate" });
     await saveTranscript(db, s.id, transcriptOfSpeeches());
     await linkRecord(db, s.id, { chamber: "us_senate", date: "2026-10-16", url: "https://www.senate.gov/x" });
     const name = `Anna Muster ${Math.random().toString(36).slice(2, 8)}`;
@@ -435,7 +435,7 @@ describe("runRecordStep through a connector", () => {
   });
 
   it("a house without a connector fails its row with a friendly line and does not throw", async () => {
-    const s = await createSession(db, { source: "upload", title: "No connector" });
+    const s = await createSession(db, { ownerId: "owner", source: "upload", title: "No connector" });
     await saveTranscript(db, s.id, transcriptOfSpeeches());
     await linkRecord(db, s.id, { chamber: "us_house", date: "2026-10-16", url: "https://www.congress.gov/x" });
     await expect(runRecordStep({ db, storage: new LocalStorage(root), connectors: { us_house: null } }, s.id)).resolves.toBeUndefined();
@@ -443,7 +443,7 @@ describe("runRecordStep through a connector", () => {
   });
 
   it("a rejected key fails the row with its line and does not throw (no retry)", async () => {
-    const s = await createSession(db, { source: "upload", title: "Bad key" });
+    const s = await createSession(db, { ownerId: "owner", source: "upload", title: "Bad key" });
     await saveTranscript(db, s.id, transcriptOfSpeeches());
     await linkRecord(db, s.id, { chamber: "us_house", date: "2026-10-16", url: "https://www.congress.gov/x" });
     const br = connectorFor("senado");
@@ -453,7 +453,7 @@ describe("runRecordStep through a connector", () => {
   });
 
   it("a connector that needs a key the server lacks fails the row with the key's line and does not throw (no retry)", async () => {
-    const s = await createSession(db, { source: "upload", title: "No key" });
+    const s = await createSession(db, { ownerId: "owner", source: "upload", title: "No key" });
     await saveTranscript(db, s.id, transcriptOfSpeeches());
     await linkRecord(db, s.id, { chamber: "us_house", date: "2026-10-16", url: "https://www.congress.gov/x" });
     const br = connectorFor("senado");
@@ -463,7 +463,7 @@ describe("runRecordStep through a connector", () => {
   });
 
   it("a connector that says the record isn't published leaves the row waiting for 6 h with the line, and no names change", async () => {
-    const s = await createSession(db, { source: "upload", title: "Waiting" });
+    const s = await createSession(db, { ownerId: "owner", source: "upload", title: "Waiting" });
     await saveTranscript(db, s.id, transcriptOfSpeeches());
     await linkRecord(db, s.id, { chamber: "bundestag", period: 21, sitting: 104, date: null, url: "https://www.bundestag.de/x" });
     const br = connectorFor("senado");
@@ -478,7 +478,7 @@ describe("runRecordStep through a connector", () => {
   });
 
   it("the waiting line of a dated ref uses the house's date order", async () => {
-    const s = await createSession(db, { source: "upload", title: "Waiting US" });
+    const s = await createSession(db, { ownerId: "owner", source: "upload", title: "Waiting US" });
     await saveTranscript(db, s.id, transcriptOfSpeeches());
     await linkRecord(db, s.id, { chamber: "us_house", date: "2026-11-03", url: "https://www.congress.gov/x" });
     const br = connectorFor("senado");
@@ -488,7 +488,7 @@ describe("runRecordStep through a connector", () => {
   });
 
   it("a Câmara day ref is read by date: a day without a plenary fails its row with the house's line", async () => {
-    const s = await createSession(db, { source: "upload", title: "Câmara day" });
+    const s = await createSession(db, { ownerId: "owner", source: "upload", title: "Câmara day" });
     await saveTranscript(db, s.id, transcriptOfSpeeches());
     await linkRecord(db, s.id, { chamber: "camara", date: "2026-10-16", url: "https://www.camara.leg.br/x" });
     const empty = (async () => new Response(JSON.stringify({ dados: [], links: [] }), { status: 200 })) as typeof fetch;
@@ -501,7 +501,7 @@ describe("runRecordStep through a connector", () => {
   });
 
   it("filters matches with the house's own propose threshold, not a constant", async () => {
-    const s = await createSession(db, { source: "upload", title: "Tuned" });
+    const s = await createSession(db, { ownerId: "owner", source: "upload", title: "Tuned" });
     await saveTranscript(db, s.id, transcriptOfSpeeches());
     await linkRecord(db, s.id, { chamber: "bundestag", period: 21, sitting: 50, date: "2026-10-16", url: "https://www.bundestag.de/x" });
     const before = CHAMBERS.bundestag.thresholds;

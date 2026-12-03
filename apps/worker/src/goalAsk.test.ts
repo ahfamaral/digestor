@@ -14,7 +14,7 @@ d("startGoalAsk", () => {
   });
   afterAll(() => close());
   beforeEach(async () => {
-    s = await createSession(db, { title: "G", source: "upload" });
+    s = await createSession(db, { ownerId: "owner", title: "G", source: "upload" });
     await updateSession(db, s.id, { goal: "3 clips for Instagram" });
     await setStage(db, s.id, "ready", 100);
   });

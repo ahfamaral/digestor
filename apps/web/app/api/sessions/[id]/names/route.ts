@@ -1,8 +1,10 @@
-import { OWNER_ID, personAt } from "@digestor/core";
+import { personAt } from "@digestor/core";
 import {
-  getPersons, getSession, getTranscript, listAttributions, setHumanAttribution, setHumanAttributions, type Db,
+  getPersons, getTranscript, getVisiblePersons, listAttributions, setHumanAttribution, setHumanAttributions, type Db,
 } from "@digestor/core/server";
 import { z } from "zod";
+import { loadSessionFor } from "@/lib/access";
+import { requireUser } from "@/lib/currentUser";
 import { errorResponse } from "@/lib/http";
 import { isUuid } from "@/lib/ids";
 import { getServer } from "@/lib/server";
@@ -31,8 +33,11 @@ async function state(db: Db, sessionId: string) {
   return { persons: await getPersons(db, ids), attributions };
 }
 
-/** POST /api/sessions/[id]/names — a human names, un-names or confirms a voice. */
+/** POST /api/sessions/[id]/names — a human names, un-names or confirms a voice (the session's owner, with a person they may see). */
 export async function POST(request: Request, ctx: Ctx): Promise<Response> {
+  const who = await requireUser(request);
+  if ("error" in who) return who.error;
+  const ownerId = who.user.id;
   const { id } = await ctx.params;
   if (!isUuid(id)) return errorResponse(404, "Session not found.");
 
@@ -58,7 +63,8 @@ export async function POST(request: Request, ctx: Ctx): Promise<Response> {
   }
 
   const { db } = getServer();
-  if (!(await getSession(db, id))) return errorResponse(404, "Session not found.");
+  const found = await loadSessionFor(db, who.user, id, "write");
+  if ("error" in found) return found.error;
   const transcript = await getTranscript(db, id);
   if (!transcript) return errorResponse(409, "Names can be set once the transcript is ready.");
 
@@ -68,13 +74,14 @@ export async function POST(request: Request, ctx: Ctx): Promise<Response> {
 
   // A whole-voice human row would shadow the record's per-turn names: refused (inside the lock, in core). The UI scopes its actions to the parts.
   const writeAll = async (speakerId: string, person: { id: string | null } | { create: string }): Promise<Response | null> => {
-    const res = await setHumanAttributions(db, { sessionId: id, speakerId, ownerId: OWNER_ID, ranges: targets, person });
+    const res = await setHumanAttributions(db, { sessionId: id, speakerId, ownerId, ranges: targets, person });
     return res.ok ? null : errorResponse(409, RECORD_VOICE);
   };
 
   switch (body.action) {
     case "assign": {
-      if ((await getPersons(db, [body.personId])).length === 0) return errorResponse(404, "Person not found.");
+      // Another user's custom person is the same 404 as a missing one.
+      if ((await getVisiblePersons(db, [body.personId], ownerId)).length === 0) return errorResponse(404, "Person not found.");
       const refused = await writeAll(body.speakerId, { id: body.personId });
       if (refused) return refused;
       break;
@@ -140,13 +147,13 @@ export async function POST(request: Request, ctx: Ctx): Promise<Response> {
               perPerson.set(f.personId, m);
             }
             for (const [personId, m] of perPerson) {
-              await setHumanAttributions(t, { sessionId: id, speakerId: voice, ownerId: OWNER_ID, ranges: [...m.values()], person: { id: personId } });
+              await setHumanAttributions(t, { sessionId: id, speakerId: voice, ownerId, ranges: [...m.values()], person: { id: personId } });
             }
             continue;
           }
           const res = personAt(whole, voice, 0);
           if (res.kind === "named" && !res.confirmed) {
-            await setHumanAttribution(t, { sessionId: id, speakerId: voice, startMs: null, endMs: null, personId: res.personId, ownerId: OWNER_ID });
+            await setHumanAttribution(t, { sessionId: id, speakerId: voice, startMs: null, endMs: null, personId: res.personId, ownerId });
           }
         }
       });

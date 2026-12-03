@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { JOB_OPTIONS, LANGUAGES, QUEUES } from "@digestor/core";
 import { createTrack, deleteFailedTrack, deleteTrack, listTracks, type Db, type Track } from "@digestor/core/server";
+import { requireUser } from "@/lib/currentUser";
 import { errorResponse } from "@/lib/http";
 import { isUuid } from "@/lib/ids";
 import { QUEUE_FAILED, frozenError, readyClip } from "@/lib/personal";
@@ -30,6 +31,8 @@ async function createOrRetry(db: Db, clipId: string, language: string, rebuild: 
  * failed or outdated one (with `rebuild`, a ready one too). 409 `VIDEO_REMOVED` once the session's video is removed (R30).
  */
 export async function POST(request: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> {
+  const who = await requireUser(request);
+  if ("error" in who) return who.error;
   const { id } = await ctx.params;
   if (!isUuid(id)) return errorResponse(404, "Clip not found.");
   let raw: unknown;
@@ -43,7 +46,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
   const language = parsed.data.language;
 
   const { db, boss } = getServer();
-  const found = await readyClip(db, id);
+  const found = await readyClip(db, who.user, id, "write");
   if ("error" in found) return found.error;
   const { session } = found;
   const frozen = frozenError(session); // R30: no new or rebuilt draft once the video is removed
@@ -66,11 +69,13 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
 }
 
 /** GET /api/clips/[id]/tracks — `{ tracks }`: the clip's subtitle tracks (Prepare polls this while one is preparing). */
-export async function GET(_request: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> {
+export async function GET(request: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> {
+  const who = await requireUser(request);
+  if ("error" in who) return who.error;
   const { id } = await ctx.params;
   if (!isUuid(id)) return errorResponse(404, "Clip not found.");
   const { db } = getServer();
-  const found = await readyClip(db, id);
+  const found = await readyClip(db, who.user, id, "read");
   if ("error" in found) return found.error;
   return Response.json({ tracks: await listTracks(db, id) });
 }

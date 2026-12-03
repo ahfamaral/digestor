@@ -1,9 +1,12 @@
 import { z } from "zod";
-import { JOB_OPTIONS, OWNER_ID, QUEUES, type AskAction, type ToolApprovalPayload, type ToolApprovalResolution } from "@digestor/core";
+import { JOB_OPTIONS, QUEUES, type AskAction, type ToolApprovalPayload, type ToolApprovalResolution } from "@digestor/core";
 import {
-  confirmBulkSelection, getAskAction, getAskMessage, getMoment, getSession, reopenToolApproval, resolveAskAction, resolveToolApproval, staleCardClips,
+  confirmBulkSelection, getAskAction, getAskMessage, getMoment, reopenToolApproval, resolveAskAction, resolveToolApproval, staleCardClips,
+  type Session,
 } from "@digestor/core/server";
+import { loadSessionFor } from "@/lib/access";
 import { readEdits } from "@/lib/askEdits";
+import { requireUser, type CurrentUser } from "@/lib/currentUser";
 import { asSelectionStatus, parseApprovalPayload, staleLine } from "@/lib/askText";
 import { errorResponse } from "@/lib/http";
 import { isUuid } from "@/lib/ids";
@@ -31,6 +34,9 @@ const BAD_EDIT = "Check the changes: times as hh:mm:ss with the end after the st
  * `pending` (a second click or tab gets 409), then one `ask.resume` job continues the answer in the worker.
  */
 export async function POST(request: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> {
+  const who = await requireUser(request);
+  if ("error" in who) return who.error;
+  const { user } = who;
   const { id } = await ctx.params;
   if (!isUuid(id)) return errorResponse(404, "Suggestion not found.");
   let raw: unknown;
@@ -43,16 +49,18 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
   const { db } = getServer();
   const action = await getAskAction(db, id);
   const message = action ? await getAskMessage(db, action.messageId) : null;
-  if (!action || !message || message.ownerId !== OWNER_ID) return errorResponse(404, "Suggestion not found.");
-  if (action.kind === "tool_approval") return decideApproval(raw, action, message.status, message.sessionId);
+  // Only the user's own answer on a session they own (a public session's owner alone decides its cards).
+  const owned = action && message && message.ownerId === user.id ? await loadSessionFor(db, user, message.sessionId, "write") : null;
+  if (!action || !message || !owned || "error" in owned) return errorResponse(404, "Suggestion not found.");
+  if (action.kind === "tool_approval") return decideApproval(user, raw, action, message.status, owned.session);
 
   const parsed = BulkBodySchema.safeParse(raw);
   if (!parsed.success) return errorResponse(400, "Choose confirm or dismiss.");
   if (action.status !== "pending") return errorResponse(409, NOT_PENDING);
-  return decideBulk(parsed.data.decision, action, message.sessionId);
+  return decideBulk(user, parsed.data.decision, action, message.sessionId);
 }
 
-async function decideApproval(raw: unknown, action: AskAction, messageStatus: string, sessionId: string): Promise<Response> {
+async function decideApproval(user: CurrentUser, raw: unknown, action: AskAction, messageStatus: string, session: Session): Promise<Response> {
   const { db, boss } = getServer();
   const parsed = ApprovalBodySchema.safeParse(raw);
   if (!parsed.success) return errorResponse(400, "Choose approve, edit or reject.");
@@ -61,12 +69,10 @@ async function decideApproval(raw: unknown, action: AskAction, messageStatus: st
   let resolution: ToolApprovalResolution = { decision: parsed.data.decision };
   if (parsed.data.decision !== "reject") {
     // A change can't be made once the video is gone (R30); rejecting still lets the answer finish.
-    const session = await getSession(db, sessionId);
-    if (!session) return errorResponse(404, "Suggestion not found.");
     if (session.videoDeletedAt) return errorResponse(409, VIDEO_REMOVED);
     // A clip changed by hand (or removed) since the card was made: nothing is applied; the answer ends as a refusal.
     const cardClips = (parseApprovalPayload(action.payload)?.calls ?? []).flatMap((c) => c.clips ?? []);
-    const stale = cardClips.length > 0 ? await staleCardClips(db, OWNER_ID, cardClips) : [];
+    const stale = cardClips.length > 0 ? await staleCardClips(db, user.id, cardClips) : [];
     if (stale.length > 0) {
       if (!(await resolveToolApproval(db, action.id, { decision: "reject", stale }))) return errorResponse(409, NOT_PENDING);
       try {
@@ -96,14 +102,14 @@ async function decideApproval(raw: unknown, action: AskAction, messageStatus: st
   return Response.json({ status: resolution.decision === "reject" ? "dismissed" : "confirmed" });
 }
 
-async function decideBulk(decision: "confirm" | "dismiss", action: AskAction, sessionId: string): Promise<Response> {
+async function decideBulk(user: CurrentUser, decision: "confirm" | "dismiss", action: AskAction, sessionId: string): Promise<Response> {
   const { db, boss } = getServer();
   if (decision === "dismiss") {
     if (!(await resolveAskAction(db, action.id, "dismissed"))) return errorResponse(409, NOT_PENDING);
     return Response.json({ status: "dismissed" });
   }
 
-  const ready = await readySession(db, sessionId);
+  const ready = await readySession(db, user, sessionId, "write");
   if ("error" in ready) return ready.error;
   const payload = PayloadSchema.safeParse(action.payload);
   if (!payload.success) return errorResponse(409, "This suggestion can't be applied.");
@@ -112,12 +118,12 @@ async function decideBulk(decision: "confirm" | "dismiss", action: AskAction, se
   const moments = [];
   for (const momentId of new Set(payload.data.momentIds)) {
     const moment = await getMoment(db, momentId);
-    if (!moment || (moment.ownerId !== null && moment.ownerId !== OWNER_ID)) continue;
+    if (!moment || (moment.ownerId !== null && moment.ownerId !== user.id)) continue;
     if ((await sessionIdOfMoment(db, momentId)) !== sessionId) continue;
     moments.push(moment);
   }
   const { status } = payload.data;
-  if (!(await confirmBulkSelection(db, OWNER_ID, action.id, moments.map((m) => m.id), status))) return errorResponse(409, NOT_PENDING);
+  if (!(await confirmBulkSelection(db, user.id, action.id, moments.map((m) => m.id), status))) return errorResponse(409, NOT_PENDING);
   if (status === "approved") for (const m of moments) if (m.checks === null) await sendMomentCheckQuietly(db, boss, m.id);
   return Response.json({ status: "confirmed", applied: moments.length });
 }
