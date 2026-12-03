@@ -8,10 +8,10 @@ import { analysisVersions, sessions, transcripts } from "./schema.ts";
 export type SpendingRow = SpendingInput & { sessionId: string };
 
 /**
- * Every session's spending facts, for the Sessions page total: its length (the transcript's when the session row has
+ * The user's own sessions' spending facts, for the Sessions page total: its length (the transcript's when the session row has
  * none), whether a transcript was stored, and the usage of each analysis version. Two queries, no per-session loop.
  */
-export async function listSpendingRows(db: Db): Promise<SpendingRow[]> {
+export async function listSpendingRows(db: Db, ownerId: string): Promise<SpendingRow[]> {
   const [rows, versions] = await Promise.all([
     db
       .select({
@@ -21,10 +21,13 @@ export async function listSpendingRows(db: Db): Promise<SpendingRow[]> {
         transcribed: sql<boolean>`${transcripts.sessionId} is not null`,
       })
       .from(sessions)
-      .leftJoin(transcripts, eq(transcripts.sessionId, sessions.id)),
+      .leftJoin(transcripts, eq(transcripts.sessionId, sessions.id))
+      .where(eq(sessions.ownerId, ownerId)),
     db
       .select({ sessionId: analysisVersions.sessionId, usage: analysisVersions.usage })
       .from(analysisVersions)
+      .innerJoin(sessions, eq(sessions.id, analysisVersions.sessionId))
+      .where(eq(sessions.ownerId, ownerId))
       .orderBy(asc(analysisVersions.version)),
   ]);
   const bySession = new Map<string, { usage: LLMUsage }[]>();

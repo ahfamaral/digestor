@@ -3,14 +3,15 @@ import { sessionTabTitle } from "@/lib/sessionTabTitle";
 import { Suspense } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { OWNER_ID, PROFILES, cutsMidSentence, findBoundaries } from "@digestor/core";
-import { clipsMadeByAsk, getMoment, getSession, getTranscript, listClipEvents, listClips, listSelections, listTracks } from "@digestor/core/server";
+import { PROFILES, cutsMidSentence, findBoundaries } from "@digestor/core";
+import { clipsMadeByAsk, getMoment, getTranscript, listClipEvents, listClips, listSelections, listTracks } from "@digestor/core/server";
 import { AppBar } from "@/components/AppBar";
 import { PrepareList, type PrepareClipData } from "@/components/Prepare/PrepareList";
 import { isUuid } from "@/lib/ids";
 import { approvalDismissed, undoStep, defaultCredit, toClipView, toTrackView } from "@/lib/prepareData";
 import { asProfile } from "@/lib/preview";
 import { getServer } from "@/lib/server";
+import { loadSessionForPage } from "@/lib/pageSession";
 import { loadNames } from "@/lib/namesServer";
 import { currentSpeakerTitle } from "@/lib/briefingData";
 import { rangeVoices, whosWhoRows } from "@/lib/names";
@@ -36,8 +37,7 @@ async function PrepareScreen({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   if (!isUuid(id)) notFound();
   const { db } = getServer();
-  const session = await getSession(db, id);
-  if (!session) notFound();
+  const { session } = await loadSessionForPage(id);
 
   if (session.stage !== "ready") {
     return (
@@ -56,8 +56,8 @@ async function PrepareScreen({ params }: { params: Promise<{ id: string }> }) {
     );
   }
 
-  const clips = await listClips(db, OWNER_ID, id);
-  const selections = await listSelections(db, OWNER_ID, id);
+  const clips = await listClips(db, session.ownerId, id);
+  const selections = await listSelections(db, session.ownerId, id);
   const transcript = clips.length > 0 ? await getTranscript(db, id) : null;
   const durationMs = session.durationMs ?? transcript?.durationMs ?? Math.max(0, ...clips.map((c) => c.endMs));
   // Boundaries are computed here and only the clip's window (± 30 s) is sent, as plain numbers.

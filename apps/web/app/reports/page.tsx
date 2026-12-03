@@ -3,14 +3,15 @@ import { pageTitle } from "@/lib/pageTitle";
 import { Suspense } from "react";
 import Link from "next/link";
 import { connection } from "next/server";
-import { OWNER_ID } from "@digestor/core";
-import { getSession, listProblemReports } from "@digestor/core/server";
+import { redirect } from "next/navigation";
+import { getSession, listAllProblemReports, listProblemReports } from "@digestor/core/server";
 import { AppBar } from "@/components/AppBar";
 import { BackLink } from "@/components/BackLink";
+import { getCurrentUser } from "@/lib/currentUser";
 import { getServer } from "@/lib/server";
 import { formatDateTime, t } from "@/lib/i18n";
 
-/** The owner's "Report a problem" submissions, newest first. Reads the DB per request (inside Suspense). */
+/** The user's "Report a problem" submissions, newest first. Reads the DB per request (inside Suspense). */
 export const metadata: Metadata = { title: pageTitle(t("reports.title")) };
 
 export default function ReportsPage() {
@@ -31,7 +32,10 @@ export default function ReportsPage() {
 async function ReportList() {
   await connection(); // per request: the production image is built without a database, so this must not be prerendered
   const { db } = getServer();
-  const reports = await listProblemReports(db, OWNER_ID);
+  const user = await getCurrentUser();
+  if (!user) redirect("/login");
+  // Own reports; the admin reads everyone's (as GET /api/reports).
+  const reports = user.role === "admin" ? await listAllProblemReports(db) : await listProblemReports(db, user.id);
   if (reports.length === 0) return <p className="text-sm text-muted-foreground">{t("reports.empty")}</p>;
   const ids = [...new Set(reports.map((r) => r.sessionId))];
   const titles = new Map((await Promise.all(ids.map((id) => getSession(db, id)))).flatMap((s) => (s ? [[s.id, s.title] as const] : [])));

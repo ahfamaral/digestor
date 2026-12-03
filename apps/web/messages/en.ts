@@ -52,6 +52,9 @@ export const en = {
     capped: "Showing the latest {n} videos.",
     title: "Sessions",
     newVideo: "+ New video",
+    pendingBanner: "Your account is waiting for approval. You can look at the demo videos and the Câmara monitor meanwhile.",
+    demoVideos: "Demo videos",
+    demoHint: "Shared by the owner. You can look around but not change them.",
     search: "Search titles…",
     tabAll: "All",
     tabsLabel: "Kind of video",
@@ -100,6 +103,7 @@ export const en = {
   },
   upload: {
     title: "Digest a long video",
+    pendingNotice: "Your account is waiting for approval. You can upload once the owner approves it.",
     intro: "Drop a video or paste a YouTube link — the language and the kind of event are detected for you.",
     unsupported: UPLOAD_UNSUPPORTED,
     audioOnlyWarning: AUDIO_ONLY_WARNING,

@@ -1,5 +1,7 @@
 import { displayTitle } from "@digestor/core";
-import { getContextCard, getSession, type Session } from "@digestor/core/server";
+import { getContextCard, type Session } from "@digestor/core/server";
+import { loadSessionFor } from "@/lib/access";
+import { getCurrentUser } from "@/lib/currentUser";
 import { isUuid } from "@/lib/ids";
 import { getServer } from "@/lib/server";
 import { pageTitle } from "@/lib/pageTitle";
@@ -8,8 +10,10 @@ import { pageTitle } from "@/lib/pageTitle";
 export async function sessionTabTitle(id: string, screen: string | ((session: Session) => string)): Promise<string> {
   if (!isUuid(id)) return pageTitle();
   const db = getServer().db;
-  const session = await getSession(db, id);
-  if (!session) return pageTitle();
+  // The title of a session the user may not read never reaches a tab.
+  const got = await loadSessionFor(db, await getCurrentUser(), id, "read");
+  if ("error" in got) return pageTitle();
+  const { session } = got;
   const context = await getContextCard(db, id).catch(() => null);
   return pageTitle(displayTitle(session.title, context?.card.title.value), typeof screen === "string" ? screen : screen(session));
 }

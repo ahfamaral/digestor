@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import { sessionTabTitle } from "@/lib/sessionTabTitle";
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
-import { OWNER_ID, PROFILES, exportChecklist, speakersInRange } from "@digestor/core";
-import { getMoment, getSession, getTranscript, listClips, listSelections, listTracks } from "@digestor/core/server";
+import { PROFILES, exportChecklist, speakersInRange } from "@digestor/core";
+import { getMoment, getTranscript, listClips, listSelections, listTracks } from "@digestor/core/server";
 import { AppBar } from "@/components/AppBar";
 import { ExportList, type ExportClipData } from "@/components/ExportList";
 import { exportRows } from "@/lib/exportRows";
@@ -14,6 +14,7 @@ import { loadNames } from "@/lib/namesServer";
 import { currentSpeakerTitle } from "@/lib/briefingData";
 import { rangeVoices, unconfirmedAcrossClips, whosWhoRows } from "@/lib/names";
 import { getServer } from "@/lib/server";
+import { loadSessionForPage } from "@/lib/pageSession";
 import { t } from "@/lib/i18n";
 
 /** The tab names the video and the screen. */
@@ -35,12 +36,11 @@ async function ExportScreen({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   if (!isUuid(id)) notFound();
   const { db } = getServer();
-  const session = await getSession(db, id);
-  if (!session) notFound();
+  const { session } = await loadSessionForPage(id);
 
   const profile = asProfile(session.profile);
-  const clips = await listClips(db, OWNER_ID, id);
-  const selections = await listSelections(db, OWNER_ID, id);
+  const clips = await listClips(db, session.ownerId, id);
+  const selections = await listSelections(db, session.ownerId, id);
   const [names, transcript] = clips.length > 0 ? await Promise.all([loadNames(db, id), getTranscript(db, id)]) : [{ persons: [], attributions: [] }, null];
   const sensitive = PROFILES[profile].sensitive;
   const data: ExportClipData[] = await Promise.all(

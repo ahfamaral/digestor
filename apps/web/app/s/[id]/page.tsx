@@ -5,7 +5,7 @@ import { Suspense } from "react";
 import { isProxyReady } from "@digestor/core";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { getContextCard, getSession, getSessionRecord, getTranscript, type Session } from "@digestor/core/server";
+import { getContextCard, getSessionRecord, getTranscript, type Session } from "@digestor/core/server";
 import { AppBar, type Step } from "@/components/AppBar";
 import { ContextCheck } from "@/components/ContextCheck";
 import { Briefing } from "@/components/Briefing/Briefing";
@@ -17,6 +17,8 @@ import { loadNames } from "@/lib/namesServer";
 import { contextRecordDate } from "@/lib/recordDate";
 import { whosWhoRows } from "@/lib/names";
 import { getServer } from "@/lib/server";
+import { loadSessionForPage } from "@/lib/pageSession";
+import type { Access } from "@/lib/access";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { pastContext } from "@/lib/stepLinks";
@@ -39,11 +41,10 @@ export default function SessionPage({ params }: PageProps<"/s/[id]">) {
 async function SessionScreen({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   if (!isUuid(id)) notFound();
-  const session = await getSession(getServer().db, id);
-  if (!session) notFound();
+  const { session, access } = await loadSessionForPage(id);
 
   const stage = session.stage;
-  if (stage === "ready") return <BriefingScreen session={session} />;
+  if (stage === "ready") return <BriefingScreen session={session} access={access} />;
   let current: Step = "Processing";
   let body: React.ReactNode;
   if (stage === "awaiting_context") {
@@ -92,8 +93,8 @@ async function SessionScreen({ params }: { params: Promise<{ id: string }> }) {
 }
 
 /** The Briefing page: the current analysis with its summary on top and the moment tree underneath. */
-async function BriefingScreen({ session }: { session: Session }) {
-  const props = await loadBriefingPage(getServer().db, session);
+async function BriefingScreen({ session, access }: { session: Session; access: Access }) {
+  const props = await loadBriefingPage(getServer().db, session, access);
   return (
     <>
       <AppBar current="Briefing" session={{ id: session.id, ready: true }} />

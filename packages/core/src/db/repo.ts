@@ -1,4 +1,4 @@
-import { and, desc, eq, isNotNull, isNull, lt, sql } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, lt, ne, sql, type SQL } from "drizzle-orm";
 import type { ContextCard, Transcript } from "../schemas.ts";
 import type { Db } from "./client.ts";
 import { clips, contextCards, sessionRecords, sessions, transcripts, type Stage } from "./schema.ts";
@@ -150,8 +150,17 @@ export interface SessionSummary {
   renderedClips: number;
 }
 
-/** The owner's sessions, newest activity first (the session's own update or its latest clip update). */
+/** The user's own sessions, newest activity first (the session's own update or its latest clip update). */
 export async function listSessionSummaries(db: Db, ownerId: string, limit = 200): Promise<SessionSummary[]> {
+  return summaries(db, and(eq(sessions.ownerId, ownerId))!, eq(clips.ownerId, ownerId), limit);
+}
+
+/** The sessions the admin made public (demos) that belong to other users, same shape; clip counts are the session owner's. */
+export async function listPublicSessionSummaries(db: Db, excludeOwnerId: string, limit = 200): Promise<SessionSummary[]> {
+  return summaries(db, and(eq(sessions.isPublic, true), ne(sessions.ownerId, excludeOwnerId))!, sql`true`, limit);
+}
+
+async function summaries(db: Db, where: SQL, clipScope: SQL, limit: number): Promise<SessionSummary[]> {
   const agg = db
     .select({
       sessionId: clips.sessionId,
@@ -160,7 +169,7 @@ export async function listSessionSummaries(db: Db, ownerId: string, limit = 200)
       total: sql<number>`count(*)::int`.as("clip_count"),
     })
     .from(clips)
-    .where(and(eq(clips.ownerId, ownerId), isNull(clips.deletedAt)))
+    .where(and(clipScope, isNull(clips.deletedAt)))
     .groupBy(clips.sessionId)
     .as("clip_agg");
   const activity = sql<Date>`greatest(${sessions.updatedAt}, ${agg.lastClipAt})`;
@@ -174,6 +183,7 @@ export async function listSessionSummaries(db: Db, ownerId: string, limit = 200)
     .from(sessions)
     .leftJoin(agg, eq(agg.sessionId, sessions.id))
     .leftJoin(sessionRecords, eq(sessionRecords.sessionId, sessions.id))
+    .where(where)
     .orderBy(desc(activity))
     .limit(limit);
   return rows.map((r) => ({

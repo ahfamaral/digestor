@@ -1,11 +1,12 @@
 import {
-  HIGHLIGHT_TYPES, OWNER_ID, PROFILES, personAt, sessionSpending, speakersIn, type BriefingContent, type Spending, type ContextCard, type HighlightTypeId,
+  HIGHLIGHT_TYPES, PROFILES, personAt, sessionSpending, speakersIn, type BriefingContent, type Spending, type ContextCard, type HighlightTypeId,
   type MomentWithHighlights, type ProfileId, type SelectionStatus, type Topic,
 } from "@digestor/core";
 import {
   countSelectionsByAnalysis, getContextCard, getCurrentAnalysis, getRunningAnalysis, getTranscript, listAnalysisVersions,
   listAskMessages, listPersonalMoments, listSelections, type Db, type Session,
 } from "@digestor/core/server";
+import type { Access } from "./access";
 import type { FocusChoice } from "@/components/Briefing/Controls";
 import { askExampleNames, askExampleTopics, askExamples } from "./askExamples";
 import { earlierSelections, focusOptions, momentExcerpt, peopleByMoment, withCurrentSpeakerNames } from "./briefingData";
@@ -71,8 +72,10 @@ export interface BriefingProps {
  * briefing), its version history and any running re-analysis, the owner's selections on it, names, transcript
  * excerpts and the Focus choices. Null when the session has no complete analysis.
  */
-export async function loadBriefingPage(db: Db, session: Session): Promise<BriefingProps | null> {
+export async function loadBriefingPage(db: Db, session: Session, access: Access = "owner"): Promise<BriefingProps | null> {
   const id = session.id;
+  // The personal layer is the session owner's; a viewer of a public session sees it read only but never the Ask thread.
+  const ownerId = session.ownerId;
   const bundle = await getCurrentAnalysis(db, id);
   if (!bundle) return null;
   const analysisId = bundle.version.id;
@@ -82,11 +85,11 @@ export async function loadBriefingPage(db: Db, session: Session): Promise<Briefi
     getContextCard(db, id),
     loadNames(db, id),
     getTranscript(db, id),
-    listPersonalMoments(db, OWNER_ID, analysisId),
-    listSelections(db, OWNER_ID, id),
-    countSelectionsByAnalysis(db, OWNER_ID, id),
+    listPersonalMoments(db, ownerId, analysisId),
+    listSelections(db, ownerId, id),
+    countSelectionsByAnalysis(db, ownerId, id),
     namesChangedSince(db, id, bundle.version.namesAt),
-    listAskMessages(db, OWNER_ID, id),
+    access === "owner" ? listAskMessages(db, ownerId, id) : Promise.resolve([]),
   ]);
   const { topics, briefing } = bundle;
   const words = transcript?.words ?? [];

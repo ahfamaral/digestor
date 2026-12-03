@@ -14,6 +14,7 @@ import {
   listAttributions,
   setHumanAttribution,
   getPersons,
+  getVisiblePersons,
   findPersonByName,
   replaceAiAttributions,
   saveTranscript,
@@ -55,6 +56,17 @@ afterAll(() => close());
 const newSession = async () => (await createSession(db, { ownerId: "owner", title: "t", source: "upload" })).id;
 
 describe("importContextNames", () => {
+  it("creates custom persons as the session's owner, not as a fixed user", async () => {
+    const id = (await createSession(db, { ownerId: "u1", title: "t", source: "upload" })).id;
+    await importContextNames(db, id, cardWith({ B: fact("Zeferina Única", "video", "Zeferina Única fala") }));
+    const atts = await listAttributions(db, id);
+    const ids = atts.map((a) => a.personId!).filter(Boolean);
+    expect(ids.length).toBeGreaterThan(0);
+    // A custom person is visible to its creator only: the session's owner sees it, another user doesn't.
+    expect((await getVisiblePersons(db, ids, "u1")).map((p) => p.displayName)).toContain("Zeferina Única");
+    expect(await getVisiblePersons(db, ids, "owner")).toEqual([]);
+  });
+
   it("proposes grounded names with their source", async () => {
     const id = await newSession();
     await importContextNames(

@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-/** Single owner until accounts exist; every personal row carries owner_id. */
+/** The first admin's user id (the pre-accounts owner; migration 0040 keeps that row). Not "the" owner any more: pages, routes and the worker use the session's or the signed-in user's id. */
 export const OWNER_ID = "owner";
 
 export const ProfileIdSchema = z.enum(["parliament", "supreme_court", "electoral_debate", "trial", "interview", "un", "other"]);

@@ -3,14 +3,16 @@ import { pageTitle } from "@/lib/pageTitle";
 import { Suspense } from "react";
 import Link from "next/link";
 import { connection } from "next/server";
-import { OWNER_ID, sessionSpending, totalSpending } from "@digestor/core";
-import { getContextCard, listClipPreviews, listSessionSummaries, listSpendingRows } from "@digestor/core/server";
+import { redirect } from "next/navigation";
+import { sessionSpending, totalSpending } from "@digestor/core";
+import { getContextCard, listClipPreviews, listPublicSessionSummaries, listSessionSummaries, listSpendingRows } from "@digestor/core/server";
 import { AppBar } from "@/components/AppBar";
 import { HomeTable, type ClipPreviewView } from "@/components/Home/HomeTable";
 import { LibraryAsk } from "@/components/Home/LibraryAsk";
-import { filtersToQuery, parseFilters, type HomeRow } from "@/lib/home";
+import { filtersToQuery, parseFilters, whereItIs, type HomeRow } from "@/lib/home";
 import { displayTitle, looksLikeFileName } from "@/lib/sessionTitle";
 import { getServer } from "@/lib/server";
+import { getCurrentUser } from "@/lib/currentUser";
 import { t } from "@/lib/i18n";
 import { spentSoFarText } from "@/lib/cost";
 
@@ -47,15 +49,17 @@ export default function SessionsPage({ searchParams }: PageProps<"/">) {
 async function Sessions({ searchParams }: { searchParams: PageProps<"/">["searchParams"] }) {
   await connection();
   const { db } = getServer();
-  const summaries = await listSessionSummaries(db, OWNER_ID, SESSION_LIMIT);
+  const user = await getCurrentUser();
+  if (!user) redirect("/login");
+  const [summaries, demos] = await Promise.all([listSessionSummaries(db, user.id, SESSION_LIMIT), listPublicSessionSummaries(db, user.id, SESSION_LIMIT)]);
   const [previews, contextTitles, spending] = await Promise.all([
-    listClipPreviews(db, OWNER_ID, summaries.map((s) => s.id)),
+    listClipPreviews(db, user.id, summaries.map((s) => s.id)),
     // Only rows whose title is a file name ("globo-debate-lula-flavio") read their context check's title.
     Promise.all(
       summaries.filter((s) => looksLikeFileName(s.title)).map(async (s) => [s.id, (await getContextCard(db, s.id))?.card.title.value ?? null] as const),
     ).then((pairs) => new Map(pairs)),
-    // "Spent so far": every session's recorded analysis dollars plus the estimates for what isn't recorded.
-    listSpendingRows(db).then((rows) => totalSpending(rows.map(sessionSpending))),
+    // "Spent so far": every one of the user's own sessions's recorded analysis dollars plus the estimates for what isn't recorded.
+    listSpendingRows(db, user.id).then((rows) => totalSpending(rows.map(sessionSpending))),
   ]);
   const rows: HomeRow[] = summaries.map((s) => ({
     ...s,
@@ -68,5 +72,31 @@ async function Sessions({ searchParams }: { searchParams: PageProps<"/">["search
     (clips[c.sessionId] ??= []).push({ ...c, thumbUrl: c.thumbKey && c.momentId ? `/api/files/${c.sessionId}/thumbs/${c.momentId}.jpg` : null });
   }
   const initial = parseFilters(await searchParams);
-  return <HomeTable key={filtersToQuery(initial)} rows={rows} clips={clips} now={new Date().toISOString()} initial={initial} limit={SESSION_LIMIT} spent={spending.bestUsd > 0 ? spentSoFarText(spending) : null} />;
+  const demoRows = demos.map((s) => ({ ...s, createdAt: s.createdAt.toISOString(), lastActivityAt: s.lastActivityAt.toISOString() }));
+  return (
+    <>
+      {user.status !== "approved" && (
+        <p role="status" className="mb-4 rounded-xl border border-border bg-white p-4 text-sm">
+          {t("home.pendingBanner")}
+        </p>
+      )}
+      <HomeTable key={filtersToQuery(initial)} rows={rows} clips={clips} now={new Date().toISOString()} initial={initial} limit={SESSION_LIMIT} spent={spending.bestUsd > 0 ? spentSoFarText(spending) : null} />
+      {demoRows.length > 0 && (
+        <section aria-labelledby="demo-videos" className="mt-8">
+          <h2 id="demo-videos" className="text-base font-bold tracking-tight">{t("home.demoVideos")}</h2>
+          <p className="mb-2 text-sm text-muted-foreground">{t("home.demoHint")}</p>
+          <ul className="divide-y divide-border rounded-xl border border-border bg-white">
+            {demoRows.map((r) => (
+              <li key={r.id} className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 px-4 py-3 text-sm">
+                <Link href={whereItIs(r).href} dir="auto" className="min-w-0 font-medium break-words underline-offset-2 hover:underline">
+                  {displayTitle(r.title, null)}
+                </Link>
+                <span className="text-muted-foreground">{whereItIs(r).text}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </>
+  );
 }

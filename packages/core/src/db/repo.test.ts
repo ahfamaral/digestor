@@ -6,7 +6,7 @@ import { clips, sessionRecords, sessions } from "./schema.ts";
 import { dayRef } from "../recordRef.ts";
 import {
   createSession, deleteSession, getContextCard, getSession, getTranscript, listSessionsWithAudioToRelease, listSessionsWithExpiredVideo, saveContextCard,
-  listSessionSummaries, saveTranscript, setStage, transitionStage, updateSession, type Session,
+  listPublicSessionSummaries, listSessionSummaries, saveTranscript, setStage, transitionStage, updateSession, type Session,
 } from "./repo.ts";
 
 let db: Db;
@@ -98,6 +98,18 @@ describe("listSessionSummaries", () => {
     expect(list.map((x) => x.renderedClips)).toEqual([1, 0, 0]);
     expect(list[0]!.lastActivityAt).toEqual(at(5));
     expect(list[0]).toMatchObject({ id: a.id, stage: "uploaded", videoRemoved: false, profile: null });
+  });
+
+  it("lists only the given owner's sessions; public ones of others come from listPublicSessionSummaries", async () => {
+    const mine = await createSession(db, { ownerId: "a", title: "Mine", source: "upload" });
+    const theirs = await createSession(db, { ownerId: "b", title: "Theirs", source: "upload" });
+    const demo = await createSession(db, { ownerId: "b", title: "Demo", source: "upload" });
+    const myPublic = await createSession(db, { ownerId: "a", title: "My demo", source: "upload" });
+    await db.update(sessions).set({ isPublic: true }).where(eq(sessions.id, demo.id));
+    await db.update(sessions).set({ isPublic: true }).where(eq(sessions.id, myPublic.id));
+    expect((await listSessionSummaries(db, "a")).map((x) => x.id).sort()).toEqual([mine.id, myPublic.id].sort());
+    expect((await listSessionSummaries(db, "a")).map((x) => x.id)).not.toContain(theirs.id);
+    expect((await listPublicSessionSummaries(db, "a")).map((x) => x.id)).toEqual([demo.id]);
   });
 
   it("carries createdAt, duration, progress, the linked chamber and the live clip count", async () => {

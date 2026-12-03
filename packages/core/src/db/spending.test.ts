@@ -31,10 +31,12 @@ describe("listSpendingRows", () => {
     await startAnalysisVersion(db, a.id, META);
     const b = await createSession(db, { ownerId: "owner", title: "B", source: "youtube" });
 
-    const rows = await listSpendingRows(db);
+    const rows = await listSpendingRows(db, "owner");
     const ra = rows.find((r) => r.sessionId === a.id)!;
     expect(ra).toMatchObject({ durationMs: 3_600_000, hasVideo: true, transcribed: true });
     expect(ra.analyses.map((x) => x.usage)).toEqual([USAGE, {}]);
+    const other = await createSession(db, { ownerId: "u2", title: "C", source: "upload" });
+    expect((await listSpendingRows(db, "owner")).map((r) => r.sessionId)).not.toContain(other.id);
     expect(rows.find((r) => r.sessionId === b.id)).toMatchObject({ durationMs: null, transcribed: false, analyses: [] });
   });
 });
