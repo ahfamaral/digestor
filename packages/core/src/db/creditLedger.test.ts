@@ -1,0 +1,184 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import pg from "pg";
+import { eq } from "drizzle-orm";
+import { createDb, type Db } from "./client.ts";
+import { createUser, setUserStatus } from "./accounts.ts";
+import { createSession, deleteSession } from "./repo.ts";
+import { creditEntries } from "./schema.ts";
+import {
+  EARLY_FAIL_STAGES, adjustCredit, charge, creditBalance, creditSummary, grantCredit, refundCharge, refundReservation,
+  settleReservation,
+} from "./creditLedger.ts";
+
+let db: Db;
+let close: () => Promise<void>;
+
+beforeAll(() => {
+  ({ db, close } = createDb(process.env.TEST_DATABASE_URL!));
+});
+afterAll(() => close());
+beforeEach(async () => {
+  const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
+  await pool.query("DELETE FROM credit_entries");
+  await pool.query("DELETE FROM auth_sessions");
+  await pool.query("DELETE FROM users WHERE id <> 'owner'");
+  await pool.end();
+});
+
+let n = 0;
+async function approved(usd: number) {
+  const u = (await createUser(db, { email: `u${++n}@x.com`, password: "pw" }))!;
+  await setUserStatus(db, u.id, "approved", "owner");
+  if (usd > 0) await grantCredit(db, { userId: u.id, usd, by: "owner" });
+  return u.id;
+}
+
+describe("charge", () => {
+  it("refuses a pending or suspended user, and one without enough credit", async () => {
+    const p = (await createUser(db, { email: "p@x.com", password: "pw" }))!;
+    await grantCredit(db, { userId: p.id, usd: 5, by: "owner" });
+    expect(await charge(db, { userId: p.id, action: "ask", usd: 0.01 })).toMatchObject({ ok: false, reason: "pending" });
+    await setUserStatus(db, p.id, "suspended", "owner");
+    expect(await charge(db, { userId: p.id, action: "ask", usd: 0.01 })).toMatchObject({ ok: false, reason: "suspended" });
+    const a = await approved(0.1);
+    expect(await charge(db, { userId: a, action: "upload", usd: 0.45 })).toEqual({ ok: false, reason: "credit", balanceUsd: 0.1 });
+    expect(await creditBalance(db, a)).toBe(0.1);
+  });
+  it("never refuses the admin but still records the charge", async () => {
+    expect((await charge(db, { userId: "owner", action: "upload", usd: 0.45 })).ok).toBe(true);
+    expect(await creditBalance(db, "owner")).toBe(-0.45);
+  });
+  it("records nothing for zero from an approved user, but still refuses a pending one", async () => {
+    const a = await approved(1);
+    expect(await charge(db, { userId: a, action: "ask", usd: 0 })).toEqual({ ok: true, entryId: "" });
+    expect(await creditBalance(db, a)).toBe(1);
+    expect(await db.select().from(creditEntries).where(eq(creditEntries.userId, a))).toHaveLength(1);
+    const p = (await createUser(db, { email: "pz@x.com", password: "pw" }))!;
+    expect(await charge(db, { userId: p.id, action: "ask", usd: 0 })).toMatchObject({ ok: false, reason: "pending" });
+  });
+  it("throws on a non-finite amount instead of passing it as free", async () => {
+    const p = (await createUser(db, { email: "pn@x.com", password: "pw" }))!;
+    await expect(charge(db, { userId: p.id, action: "ask", usd: NaN })).rejects.toThrow();
+    await expect(charge(db, { userId: p.id, action: "ask", usd: Infinity })).rejects.toThrow();
+  });
+  it("concurrent charges never overdraw", async () => {
+    const a = await approved(0.5);
+    const results = await Promise.all(Array.from({ length: 5 }, () => charge(db, { userId: a, action: "upload", usd: 0.45 })));
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect(await creditBalance(db, a)).toBe(0.05);
+  });
+  it("entries outlive their session", async () => {
+    const a = await approved(1);
+    const s = await createSession(db, { title: "T", source: "upload" });
+    const r = await charge(db, { userId: a, action: "upload", usd: 0.3, sessionId: s.id });
+    expect(r.ok).toBe(true);
+    await deleteSession(db, s.id);
+    expect(await db.select().from(creditEntries).where(eq(creditEntries.sessionId, s.id))).toHaveLength(1);
+    expect(await creditBalance(db, a)).toBe(0.7);
+  });
+});
+
+describe("refunds", () => {
+  it("refundCharge twice restores the balance once; '' is a no-op", async () => {
+    const a = await approved(1);
+    const r = await charge(db, { userId: a, action: "ask", usd: 0.4 });
+    if (!r.ok) throw new Error("charge");
+    await refundCharge(db, r.entryId, "failed");
+    await refundCharge(db, r.entryId, "failed");
+    await refundCharge(db, "", "nothing");
+    expect(await creditBalance(db, a)).toBe(1);
+  });
+  it("settle refunds the unused part once; an early-failure refund then gives back the rest", async () => {
+    const a = await approved(1);
+    const s = await createSession(db, { title: "T", source: "upload" });
+    await charge(db, { userId: a, action: "upload", usd: 0.71, sessionId: s.id });
+    await settleReservation(db, s.id, 0.2);
+    await settleReservation(db, s.id, 0.2);
+    expect(await creditBalance(db, a)).toBe(0.8);
+    await refundReservation(db, s.id, "failed early");
+    expect(await creditBalance(db, a)).toBe(1);
+    await refundReservation(db, s.id, "failed early");
+    expect(await creditBalance(db, a)).toBe(1);
+  });
+  it("a full refund first blocks nothing but never exceeds the charge", async () => {
+    const a = await approved(1);
+    const s = await createSession(db, { title: "T", source: "youtube" });
+    await charge(db, { userId: a, action: "youtube", usd: 0.71, sessionId: s.id });
+    await refundReservation(db, s.id, "failed early");
+    await settleReservation(db, s.id, 0.2);
+    expect(await creditBalance(db, a)).toBe(1);
+  });
+  it("settle with the cost at or above the reservation writes a marker; a later settle is a no-op", async () => {
+    const a = await approved(1);
+    const s = await createSession(db, { title: "T", source: "upload" });
+    await charge(db, { userId: a, action: "upload", usd: 0.3, sessionId: s.id });
+    await settleReservation(db, s.id, 0.5);
+    expect(await db.select().from(creditEntries).where(eq(creditEntries.key, `settle:${s.id}`))).toHaveLength(1);
+    await settleReservation(db, s.id, 0.1);
+    expect(await creditBalance(db, a)).toBe(0.7);
+  });
+  it("settle rejects a non-finite cost, writes nothing, and a later valid settle still works", async () => {
+    const a = await approved(1);
+    const s = await createSession(db, { title: "T", source: "upload" });
+    await charge(db, { userId: a, action: "upload", usd: 0.71, sessionId: s.id });
+    await expect(settleReservation(db, s.id, NaN)).rejects.toThrow();
+    await expect(settleReservation(db, s.id, Infinity)).rejects.toThrow();
+    expect(await db.select().from(creditEntries).where(eq(creditEntries.kind, "refund"))).toHaveLength(0);
+    expect(await creditBalance(db, a)).toBe(0.29);
+    await settleReservation(db, s.id, 0.2);
+    expect(await creditBalance(db, a)).toBe(0.8);
+  });
+  it("settle does nothing with no reservation", async () => {
+    const s = await createSession(db, { title: "T", source: "upload" });
+    await settleReservation(db, s.id, 0.1);
+    expect(await db.select().from(creditEntries)).toHaveLength(0);
+  });
+  it("refundCharge after settle tops up to the full charge, never more", async () => {
+    const a = await approved(1);
+    const s = await createSession(db, { title: "T", source: "upload" });
+    const r = await charge(db, { userId: a, action: "upload", usd: 0.71, sessionId: s.id });
+    if (!r.ok) throw new Error("charge");
+    await settleReservation(db, s.id, 0.2);
+    await refundCharge(db, r.entryId, "x");
+    await refundCharge(db, r.entryId, "x");
+    expect(await creditBalance(db, a)).toBe(1);
+    await refundReservation(db, s.id, "y");
+    expect(await creditBalance(db, a)).toBe(1);
+  });
+  it("refundCharge first, then settle, changes nothing more", async () => {
+    const a = await approved(1);
+    const s = await createSession(db, { title: "T", source: "upload" });
+    const r = await charge(db, { userId: a, action: "upload", usd: 0.71, sessionId: s.id });
+    if (!r.ok) throw new Error("charge");
+    await refundCharge(db, r.entryId, "x");
+    await settleReservation(db, s.id, 0.2);
+    expect(await creditBalance(db, a)).toBe(1);
+  });
+  it("refundCharge with an id that is not a uuid is a no-op", async () => {
+    await refundCharge(db, "not-a-uuid", "x");
+    await refundCharge(db, "00000000-0000-0000-0000-000000000000", "x");
+  });
+  it("concurrent settle and full refund end at the full charge back", async () => {
+    const a = await approved(1);
+    const s = await createSession(db, { title: "T", source: "upload" });
+    await charge(db, { userId: a, action: "upload", usd: 0.71, sessionId: s.id });
+    await Promise.all([settleReservation(db, s.id, 0.2), refundReservation(db, s.id, "x"), settleReservation(db, s.id, 0.2)]);
+    expect(await creditBalance(db, a)).toBe(1);
+  });
+});
+
+describe("grants, adjustments and summary", () => {
+  it("sums per user: granted, net spend and balance", async () => {
+    const a = await approved(2);
+    const r = await charge(db, { userId: a, action: "ask", usd: 0.5 });
+    if (!r.ok) throw new Error("charge");
+    await charge(db, { userId: a, action: "ask", usd: 0.25 });
+    await refundCharge(db, r.entryId, "x");
+    await adjustCredit(db, { userId: a, usd: -0.1, note: "fix", by: "owner" });
+    expect(await creditBalance(db, a)).toBe(1.65);
+    expect((await creditSummary(db)).get(a)).toEqual({ grantedUsd: 1.9, chargedUsd: 0.25, balanceUsd: 1.65 });
+  });
+  it("lists the early-fail stages", () => {
+    expect(EARLY_FAIL_STAGES).toEqual(["uploaded", "downloading", "preparing"]);
+  });
+});

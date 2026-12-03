@@ -193,3 +193,18 @@ export function usdAmount(usd: number, opts: { precise?: boolean } = {}): { unde
   if (opts.precise && usd < 0.1) return { under: false, amount: usd.toFixed(3) };
   return { under: false, amount: usd.toFixed(2) };
 }
+
+/**
+ * What a new video reserves from a user's credit: its longest allowed length at the processing rate, plus the
+ * captions read for a picture and the goal question, rounded up to the cent. Settled to the real cost afterwards.
+ */
+export function reservationUsd(maxVideoMinutes: number, o: { captions: boolean; goal: boolean }): number {
+  const usd = (maxVideoMinutes / 60) * PROCESSING_USD_PER_HOUR + (o.captions ? CAPTIONS_USD : 0) + (o.goal ? ASK_USD_PER_QUESTION : 0);
+  // Round away floating-point noise (0.71 arrives as 0.7100000000000001) before rounding up to the cent.
+  return Math.ceil(Math.round(usd * 100 * 1e6) / 1e6) / 100;
+}
+
+/** The estimate for a video of known length: processing (+ captions) plus the goal question. */
+export function sessionEstimateUsd(durationMs: number, o: { captions: boolean; goal: boolean }): number {
+  return Math.round((estimateCostUsd(durationMs, { captions: o.captions }) + (o.goal ? ASK_USD_PER_QUESTION : 0)) * 100) / 100;
+}

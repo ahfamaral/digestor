@@ -1,0 +1,208 @@
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import type { Db } from "./client.ts";
+import { creditEntries, users, type Stage } from "./schema.ts";
+
+/** What a charge pays for. The worker never charges: the web app does, before it sends a job. */
+export type CreditAction =
+  | "upload"
+  | "youtube"
+  | "clip_speech"
+  | "reanalyze"
+  | "ask"
+  | "library_ask"
+  | "subtitle_translation"
+  | "briefing_translation"
+  | "find_more";
+
+export type ChargeResult =
+  | { ok: true; entryId: string }
+  | { ok: false; reason: "pending" | "suspended" | "credit"; balanceUsd: number };
+
+/** A session that fails in one of these stages never reached transcription: its reservation is refunded in full. */
+export const EARLY_FAIL_STAGES: Stage[] = ["uploaded", "downloading", "preparing"];
+
+/** The charge made when a video is accepted (reserved for its longest allowed length, settled on the real one). */
+const RESERVATION_ACTIONS: CreditAction[] = ["upload", "youtube"];
+
+const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
+
+// Amounts are stored signed: grants and refunds positive, charges negative; the balance is the sum.
+const lockUser = (tx: Pick<Db, "execute">, userId: string) =>
+  tx.execute(sql`select pg_advisory_xact_lock(hashtext(${"credit:" + userId}))`);
+
+export async function creditBalance(db: Pick<Db, "select">, userId: string): Promise<number> {
+  const [row] = await db
+    .select({ total: sql<string>`coalesce(sum(${creditEntries.amountUsd}), 0)` })
+    .from(creditEntries)
+    .where(eq(creditEntries.userId, userId));
+  return round6(Number(row?.total ?? 0));
+}
+
+/**
+ * Charge a user. One transaction under the user's credit lock, so concurrent charges can never overdraw. Admins are
+ * never refused but their charges are recorded. `usd <= 0` records nothing.
+ */
+export async function charge(
+  db: Db,
+  a: { userId: string; action: CreditAction; usd: number; sessionId?: string | null; ref?: string | null },
+): Promise<ChargeResult> {
+  // A NaN or infinite amount is a bug in the caller's estimate: never let it pass as "free".
+  if (!Number.isFinite(a.usd)) throw new Error(`charge: amount is not a finite number (${a.usd})`);
+  return db.transaction(async (tx) => {
+    await lockUser(tx, a.userId);
+    const [user] = await tx.select({ role: users.role, status: users.status }).from(users).where(eq(users.id, a.userId));
+    const balanceUsd = await creditBalance(tx, a.userId);
+    // An unknown user is refused like a suspended one (reason "suspended"). Status is checked before the $0 shortcut.
+    if (!user) return { ok: false as const, reason: "suspended" as const, balanceUsd };
+    if (user.role !== "admin") {
+      if (user.status === "pending") return { ok: false as const, reason: "pending" as const, balanceUsd };
+      if (user.status !== "approved") return { ok: false as const, reason: "suspended" as const, balanceUsd };
+      if (a.usd > 0 && round6(balanceUsd - a.usd) < 0) return { ok: false as const, reason: "credit" as const, balanceUsd };
+    }
+    if (!(a.usd > 0)) return { ok: true as const, entryId: "" };
+    const [row] = await tx
+      .insert(creditEntries)
+      .values({
+        userId: a.userId,
+        amountUsd: String(round6(-a.usd)),
+        kind: "charge",
+        action: a.action,
+        sessionId: a.sessionId ?? null,
+        ref: a.ref ?? null,
+      })
+      .returning({ id: creditEntries.id });
+    return { ok: true as const, entryId: row!.id };
+  });
+}
+
+type ChargeRow = typeof creditEntries.$inferSelect;
+
+/**
+ * Give back part of a charge, in the caller's transaction (the user's lock already held). Every refund row carries
+ * `ref` = the charge id, so "already given back" is the sum of those rows. Refunds `max(0, target - already)`, never
+ * beyond the charge. The row is written even for 0 (a marker under `key`); a repeated key inserts nothing.
+ */
+async function giveBack(
+  tx: Db,
+  charged: ChargeRow,
+  o: { targetUsd: number; key: string; note: string },
+): Promise<void> {
+  const [row] = await tx
+    .select({ total: sql<string>`coalesce(sum(${creditEntries.amountUsd}), 0)` })
+    .from(creditEntries)
+    .where(and(eq(creditEntries.kind, "refund"), eq(creditEntries.ref, charged.id)));
+  const already = Number(row?.total ?? 0);
+  const charge = -Number(charged.amountUsd);
+  const usd = round6(Math.max(0, Math.min(o.targetUsd - already, charge - already)));
+  // Last guard: a NaN or infinite row would poison the user's balance for good.
+  if (!Number.isFinite(usd)) throw new Error(`giveBack: refund amount is not finite (${usd})`);
+  await tx
+    .insert(creditEntries)
+    .values({
+      userId: charged.userId,
+      amountUsd: String(usd),
+      kind: "refund",
+      sessionId: charged.sessionId,
+      ref: charged.id,
+      key: o.key,
+      note: o.note,
+    })
+    .onConflictDoNothing({ target: creditEntries.key });
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Give a charge back in full (key `refund:<entryId>`); what a settle already returned is not returned twice. */
+export async function refundCharge(db: Db, entryId: string, note: string): Promise<void> {
+  if (!UUID.test(entryId)) return;
+  await db.transaction(async (tx) => {
+    const [peek] = await tx.select().from(creditEntries).where(eq(creditEntries.id, entryId));
+    if (!peek || peek.kind !== "charge") return;
+    await lockUser(tx, peek.userId);
+    await giveBack(tx, peek, { targetUsd: -Number(peek.amountUsd), key: `refund:${entryId}`, note });
+  });
+}
+
+export async function grantCredit(db: Db, a: { userId: string; usd: number; note?: string; by: string }): Promise<void> {
+  await db.insert(creditEntries).values({
+    userId: a.userId,
+    amountUsd: String(round6(a.usd)),
+    kind: "grant",
+    note: a.note ?? null,
+    createdBy: a.by,
+  });
+}
+
+/** A signed correction by an admin. */
+export async function adjustCredit(db: Db, a: { userId: string; usd: number; note: string; by: string }): Promise<void> {
+  await db.insert(creditEntries).values({
+    userId: a.userId,
+    amountUsd: String(round6(a.usd)),
+    kind: "adjust",
+    note: a.note,
+    createdBy: a.by,
+  });
+}
+
+/** Per user: granted (grants and adjustments), net spend (charges less refunds) and the balance. */
+export async function creditSummary(
+  db: Pick<Db, "select">,
+): Promise<Map<string, { grantedUsd: number; chargedUsd: number; balanceUsd: number }>> {
+  const rows = await db
+    .select({
+      userId: creditEntries.userId,
+      granted: sql<string>`coalesce(sum(${creditEntries.amountUsd}) filter (where ${creditEntries.kind} in ('grant','adjust')), 0)`,
+      spent: sql<string>`coalesce(sum(${creditEntries.amountUsd}) filter (where ${creditEntries.kind} in ('charge','refund')), 0)`,
+      balance: sql<string>`coalesce(sum(${creditEntries.amountUsd}), 0)`,
+    })
+    .from(creditEntries)
+    .groupBy(creditEntries.userId);
+  return new Map(
+    rows.map((r) => [
+      r.userId,
+      { grantedUsd: round6(Number(r.granted)), chargedUsd: round6(-Number(r.spent)), balanceUsd: round6(Number(r.balance)) },
+    ]),
+  );
+}
+
+/** The session's reservation: its earliest `upload`/`youtube` charge. */
+async function reservationOf(tx: Db, sessionId: string): Promise<ChargeRow | undefined> {
+  const [charged] = await tx
+    .select()
+    .from(creditEntries)
+    .where(
+      and(
+        eq(creditEntries.sessionId, sessionId),
+        eq(creditEntries.kind, "charge"),
+        inArray(creditEntries.action, RESERVATION_ACTIONS),
+      ),
+    )
+    .orderBy(asc(creditEntries.createdAt))
+    .limit(1);
+  return charged;
+}
+
+async function reservationGiveBack(db: Db, sessionId: string, key: string, note: string, target: (reservedUsd: number) => number) {
+  await db.transaction(async (tx) => {
+    const charged = await reservationOf(tx, sessionId);
+    if (!charged) return;
+    await lockUser(tx, charged.userId);
+    await giveBack(tx, charged, { targetUsd: target(-Number(charged.amountUsd)), key, note });
+  });
+}
+
+/**
+ * The video was processed: refund what the reservation held beyond the real cost. Writes its marker (key
+ * `settle:<sessionId>`) even when nothing is due, so a second settle changes nothing.
+ */
+export async function settleReservation(db: Db, sessionId: string, actualUsd: number): Promise<void> {
+  if (!Number.isFinite(actualUsd)) throw new Error(`settleReservation: cost is not a finite number (${actualUsd})`);
+  return reservationGiveBack(db, sessionId, `settle:${sessionId}`, "Settled to the real cost", (reserved) =>
+    Math.max(0, reserved - actualUsd),
+  );
+}
+
+/** The video failed before transcription: give back the rest of the reservation (key `fullrefund:<sessionId>`). */
+export function refundReservation(db: Db, sessionId: string, note: string): Promise<void> {
+  return reservationGiveBack(db, sessionId, `fullrefund:${sessionId}`, note, (reserved) => reserved);
+}

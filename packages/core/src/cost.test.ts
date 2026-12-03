@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   ANALYSIS_USD_PER_HOUR, ASK_USD_PER_QUESTION, BRIEFING_TRANSLATION_USD, CAPTIONS_USD, FIND_MORE_USD, LIBRARY_ASK_USD_PER_QUESTION, PROCESSING_USD_PER_HOUR,
   TRANSCRIPTION_USD_PER_HOUR, TRANSLATION_USD_PER_CLIP_MINUTE, estimateCostUsd, estimateReanalysisUsd, estimateTranslationUsd, priceKey,
-  recordedCost, sessionSpending, totalSpending, usdAmount,
+  recordedCost, reservationUsd, sessionEstimateUsd, sessionSpending, totalSpending, usdAmount,
 } from "./cost.ts";
 
 describe("estimateCostUsd", () => {
@@ -84,7 +84,7 @@ describe("sessionSpending", () => {
   it("totals sessions", () => {
     const a = sessionSpending({ durationMs: hour, hasVideo: false, transcribed: true, analyses: [{ usage: { m: use(1, 0.05) } }] });
     const t = totalSpending([a, a]);
-    expect(t.bestUsd).toBeCloseTo(0.56);
+    expect(t.bestUsd).toBe(0.56);
     expect(t.recordedUsd).toBeCloseTo(0.1);
     expect(t.estimatedPartUsd).toBeCloseTo(0.46);
   });
@@ -98,5 +98,18 @@ describe("usdAmount", () => {
     expect(usdAmount(1.6)).toEqual({ under: false, amount: "1.60" });
     expect(usdAmount(0.0345, { precise: true })).toEqual({ under: false, amount: "0.035" });
     expect(usdAmount(Number.NaN).under).toBe(true);
+  });
+});
+
+describe("reservationUsd and sessionEstimateUsd", () => {
+  it("reserves the longest video at the processing rate, rounded up to the cent", () => {
+    expect(reservationUsd(120, { captions: true, goal: true })).toBe(0.71);
+    expect(reservationUsd(120, { captions: false, goal: false })).toBe(0.6);
+    expect(reservationUsd(1, { captions: false, goal: false })).toBe(0.01);
+    expect(reservationUsd(0, { captions: false, goal: false })).toBe(0);
+  });
+  it("estimates a known length with the goal question on top", () => {
+    expect(sessionEstimateUsd(90 * 60_000, { captions: true, goal: true })).toBe(0.56);
+    expect(sessionEstimateUsd(90 * 60_000, { captions: false, goal: false })).toBe(0.45);
   });
 });

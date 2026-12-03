@@ -25,3 +25,4 @@ export {
   parlMembers, parlSpeeches, parlRollCalls, parlVotes,
   type Stage,
 } from "./db/schema.ts";
+export * from "./db/creditLedger.ts";
