@@ -1,0 +1,47 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { SignOutButton } from "@/components/SignOutButton";
+import { t } from "@/lib/i18n";
+
+type Me = { email: string; role: string; creditUsd: number | null };
+
+/**
+ * The signed-in user's email, their credit (not for admins, who have no limit) and Sign out. A client component that asks
+ * `/api/me`, so the app bar stays usable from client components; nothing shows when signed out.
+ */
+export function AccountMenu() {
+  const [me, setMe] = useState<Me | null>(null);
+  useEffect(() => {
+    let live = true;
+    fetch("/api/me")
+      .then((res) => (res.ok ? (res.json() as Promise<Me>) : null))
+      .then((body) => live && setMe(body))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+  if (!me) return null;
+  const credit = me.creditUsd !== null ? t("account.credit", { amount: `$${me.creditUsd.toFixed(2)}` }) : null;
+  return (
+    <>
+      <div className="hidden items-center gap-1 text-sm sm:flex" role="group" aria-label={t("account.menu")}>
+        <span className="max-w-48 truncate text-muted-foreground" title={me.email}>{me.email}</span>
+        {credit && <span className="whitespace-nowrap font-medium">{credit}</span>}
+        <SignOutButton />
+      </div>
+      {/* Below sm everything folds into one "Account" disclosure so the bar never overflows. */}
+      <details className="relative sm:hidden">
+        <summary className="inline-flex h-8 cursor-pointer list-none items-center rounded-lg px-2 text-sm font-medium text-muted-foreground outline-none hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 [&::-webkit-details-marker]:hidden">
+          {t("account.menu")}
+        </summary>
+        <div className="absolute right-0 top-full z-40 mt-1 flex w-max max-w-[calc(100vw-2rem)] flex-col items-start gap-1 rounded-lg border border-border bg-white p-3 text-sm shadow-md">
+          <span className="max-w-full break-all text-muted-foreground">{me.email}</span>
+          {credit && <span className="font-medium">{credit}</span>}
+          <SignOutButton />
+        </div>
+      </details>
+    </>
+  );
+}

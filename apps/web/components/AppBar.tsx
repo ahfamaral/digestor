@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { AccountMenu } from "@/components/AccountMenu";
 import { cn } from "@/lib/utils";
 import { t } from "@/lib/i18n";
 import { stepHref, stepShownDone, type StepFacts } from "@/lib/stepLinks";
@@ -12,7 +13,7 @@ export type AppBarLabels = { sessions: string; monitor: string; skip: string; la
 const FOCUS = "rounded outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2";
 
 /**
- * `signedOut` (the login page) leaves out the Sessions link: there is nowhere to go before signing in. `area` marks the
+ * `signedOut` (the login and register pages) leaves out the Sessions link and the account menu: there is nowhere to go before signing in. `area` marks the
  * current top link (`aria-current`; every page that isn't the monitor's or the login is in Sessions); `skipTo` (default
  * `content`, the id every page gives its `<main>`) is the target of the "Skip to content" link, shown on focus.
  * Top bar: "Digestor." logo, a "Sessions" link home, and the six-step indicator (done steps green with ✓, current step
@@ -25,7 +26,7 @@ export function AppBar({ current, session, facts = { hasClips: false, allReadyRe
   const place = area ?? (signedOut ? undefined : "sessions");
   const text = labels ?? { sessions: t("appBar.sessions"), monitor: t("appBar.monitor"), skip: t("appBar.skip") };
   return (
-    <header lang={labels?.lang} className="flex items-center justify-between gap-4 border-b border-border bg-white px-4 py-3">
+    <header lang={labels?.lang} className="relative flex items-center justify-between gap-4 border-b border-border bg-white px-4 py-3">
       <div className="flex items-center gap-4">
         {skipTo && (
           <a
@@ -79,7 +80,10 @@ export function AppBar({ current, session, facts = { hasClips: false, allReadyRe
           {t("appBar.stepOf", { n: at + 1, total: STEPS.length, name: t(`appBar.step.${current}`) })}
         </p>
       )}
-      <div className="flex items-center gap-2">{children}</div>
+      <div className="flex items-center gap-2">
+        {children}
+        {!signedOut && <AccountMenu />}
+      </div>
     </header>
   );
 }

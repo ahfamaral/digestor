@@ -3,7 +3,7 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { AUDIO_ONLY_WARNING, JOB_OPTIONS, QUEUES, UPLOAD_UNSUPPORTED } from "@digestor/core";
 import { getSession, sessions } from "@digestor/core/server";
-import { AUTH_COOKIE, authToken } from "@/lib/auth";
+import { TEST_OWNER, setUserForTests } from "@/lib/currentUser";
 import { createHarness, type Harness } from "@/test/harness";
 import { t } from "@/lib/i18n";
 import { PUT } from "./route";
@@ -16,7 +16,6 @@ afterAll(() => h.cleanup());
 afterEach(() => {
   h.send.mockClear();
   delete process.env.MAX_UPLOAD_GB;
-  delete process.env.APP_PASSWORD;
 });
 
 function upload(query: string, body: BodyInit | null, headers: Record<string, string> = {}) {
@@ -133,13 +132,17 @@ describe("PUT /api/sessions/upload", () => {
     expect(h.send).not.toHaveBeenCalled();
   });
 
-  // The middleware skips this route (it would buffer the whole body), so the route checks the gate itself.
-  it("enforces the password gate itself", async () => {
-    process.env.APP_PASSWORD = "hunter2";
-    const denied = await upload("filename=a.mp4", bytes(10));
-    expect(denied.status).toBe(401);
-    expect(await denied.json()).toEqual({ error: "Unauthorized." });
-    const ok = await upload("filename=a.mp4", bytes(10), { cookie: `${AUTH_COOKIE}=${await authToken("hunter2")}` });
+  // The middleware skips this route (it would buffer the whole body), so the route checks the sign-in itself.
+  it("needs a signed-in user", async () => {
+    setUserForTests(null);
+    try {
+      const denied = await upload("filename=a.mp4", bytes(10));
+      expect(denied.status).toBe(401);
+      expect(await denied.json()).toEqual({ error: "Please sign in." });
+    } finally {
+      setUserForTests(TEST_OWNER);
+    }
+    const ok = await upload("filename=a.mp4", bytes(10));
     expect(ok.status).toBe(200);
   });
 

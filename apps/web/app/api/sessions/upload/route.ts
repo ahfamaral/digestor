@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { AUDIO_ONLY_WARNING, UPLOAD_UNSUPPORTED, isAudioExtension, isUploadExtension } from "@digestor/core";
 import { createSession, deleteSession, linkRecord, UploadTooLargeError } from "@digestor/core/server";
-import { authCookieFrom, isAuthorized } from "@/lib/auth";
+import { requireUser } from "@/lib/currentUser";
 import { errorResponse } from "@/lib/http";
 import { readLanguageInput, START_FAILED } from "@/lib/languageInput";
 import { readRecordInput } from "@/lib/recordInput";
@@ -23,8 +23,9 @@ function maxUploadGb(): number {
  * Processing and context screens show the same notice (`foundNoVideo`).
  */
 export async function PUT(req: Request): Promise<Response> {
-  // Excluded from middleware.ts (Next would buffer the body), so the gate is checked here.
-  if (!(await isAuthorized(authCookieFrom(req)))) return errorResponse(401, "Unauthorized.");
+  // Excluded from middleware.ts (Next would buffer the body), so the sign-in is checked here.
+  const who = await requireUser(req);
+  if ("error" in who) return who.error;
 
   const params = new URL(req.url).searchParams;
   const filename = (params.get("filename") ?? "").split(/[\\/]/).pop()!.trim();

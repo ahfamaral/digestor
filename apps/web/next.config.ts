@@ -1,7 +1,7 @@
 import type { NextConfig } from "next";
 import { loadRootEnv } from "./lib/env";
 
-// Host runs read the repo-root .env (DATABASE_URL, DATA_DIR, APP_PASSWORD, ...); containers get env from compose.
+// Host runs read the repo-root .env (DATABASE_URL, DATA_DIR, ...); containers get env from compose.
 loadRootEnv();
 
 const nextConfig: NextConfig = {
