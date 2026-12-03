@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { and, eq, gt, lt } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, lt } from "drizzle-orm";
 import type { Db } from "./client.ts";
-import { authSessions, users } from "./schema.ts";
+import { authSessions, sessions, users } from "./schema.ts";
 import { hashPassword } from "../password.ts";
 import { normaliseEmail } from "../accountsText.ts";
 
@@ -79,14 +79,14 @@ export async function deleteUserSessions(db: Db, userId: string): Promise<void> 
   await db.delete(authSessions).where(eq(authSessions.userId, userId));
 }
 
-export async function setUserStatus(db: Db, id: string, status: User["status"], byId: string): Promise<void> {
+export async function setUserStatus(db: Pick<Db, "update">, id: string, status: User["status"], byId: string): Promise<void> {
   await db
     .update(users)
     .set(status === "approved" ? { status, approvedAt: new Date(), approvedBy: byId } : { status })
     .where(eq(users.id, id));
 }
 
-export async function setUserLimits(db: Db, id: string, limits: UserLimits): Promise<void> {
+export async function setUserLimits(db: Pick<Db, "update">, id: string, limits: UserLimits): Promise<void> {
   await db
     .update(users)
     .set({ maxVideoMinutes: limits.maxVideoMinutes, maxUploadMb: limits.maxUploadMb, maxConcurrent: limits.maxConcurrent })
@@ -94,10 +94,43 @@ export async function setUserLimits(db: Db, id: string, limits: UserLimits): Pro
 }
 
 /** Replaces the password and signs the user out everywhere. */
-export async function setPassword(db: Db, id: string, password: string): Promise<void> {
+export async function setPassword(db: Pick<Db, "transaction">, id: string, password: string): Promise<void> {
   const passwordHash = await hashPassword(password);
   await db.transaction(async (tx) => {
     await tx.update(users).set({ passwordHash }).where(eq(users.id, id));
     await tx.delete(authSessions).where(eq(authSessions.userId, id));
   });
+}
+
+/** Every account, oldest first (the admin page). */
+export async function listUsers(db: Pick<Db, "select">): Promise<User[]> {
+  return db.select().from(users).orderBy(asc(users.createdAt), asc(users.email));
+}
+
+/** Accounts waiting for approval. */
+export async function countPendingUsers(db: Pick<Db, "select">): Promise<number> {
+  const [row] = await db.select({ n: count() }).from(users).where(eq(users.status, "pending"));
+  return Number(row?.n ?? 0);
+}
+
+export type AdminSessionRow = { id: string; title: string; stage: string; isPublic: boolean; videoDeletedAt: Date | null; createdAt: Date };
+
+/** The user's own sessions, newest first, with the public flag (the admin's demo-video switches). */
+export async function listOwnSessionsForAdmin(db: Pick<Db, "select">, ownerId: string, limit = 200): Promise<AdminSessionRow[]> {
+  return db
+    .select({ id: sessions.id, title: sessions.title, stage: sessions.stage, isPublic: sessions.isPublic, videoDeletedAt: sessions.videoDeletedAt, createdAt: sessions.createdAt })
+    .from(sessions)
+    .where(eq(sessions.ownerId, ownerId))
+    .orderBy(desc(sessions.createdAt))
+    .limit(limit);
+}
+
+/** Marks one of the owner's sessions public or private; false when the owner has no such session. */
+export async function setSessionPublic(db: Pick<Db, "update">, id: string, ownerId: string, isPublic: boolean): Promise<boolean> {
+  const rows = await db
+    .update(sessions)
+    .set({ isPublic })
+    .where(and(eq(sessions.id, id), eq(sessions.ownerId, ownerId)))
+    .returning({ id: sessions.id });
+  return rows.length > 0;
 }

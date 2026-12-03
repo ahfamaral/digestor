@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { SignOutButton } from "@/components/SignOutButton";
 import { t } from "@/lib/i18n";
 
-type Me = { email: string; role: string; creditUsd: number | null };
+type Me = { email: string; role: string; creditUsd: number | null; pendingUsers?: number };
 
 /**
  * The signed-in user's email, their credit (not for admins, who have no limit) and Sign out. A client component that asks
@@ -24,9 +25,16 @@ export function AccountMenu() {
   }, []);
   if (!me) return null;
   const credit = me.creditUsd !== null ? t("account.credit", { amount: `$${me.creditUsd.toFixed(2)}` }) : null;
+  const admin = me.role === "admin" && (
+    <Link href="/admin" className="inline-flex h-8 items-center gap-1 rounded px-1 text-sm font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
+      {t("account.admin")}
+      {(me.pendingUsers ?? 0) > 0 && <span className="rounded-full bg-brand px-2 text-xs font-semibold text-brand-foreground">{t("account.waiting", { n: me.pendingUsers ?? 0 })}</span>}
+    </Link>
+  );
   return (
     <>
       <div className="hidden items-center gap-1 text-sm sm:flex" role="group" aria-label={t("account.menu")}>
+        {admin}
         <span className="max-w-48 truncate text-muted-foreground" title={me.email}>{me.email}</span>
         {credit && <span className="whitespace-nowrap font-medium">{credit}</span>}
         <SignOutButton />
@@ -37,6 +45,7 @@ export function AccountMenu() {
           {t("account.menu")}
         </summary>
         <div className="absolute right-0 top-full z-40 mt-1 flex w-max max-w-[calc(100vw-2rem)] flex-col items-start gap-1 rounded-lg border border-border bg-white p-3 text-sm shadow-md">
+          {admin}
           <span className="max-w-full break-all text-muted-foreground">{me.email}</span>
           {credit && <span className="font-medium">{credit}</span>}
           <SignOutButton />

@@ -195,6 +195,6 @@ describe("logout and the current user", () => {
     expect(await res.json()).toEqual({ email: e, role: "user", creditUsd: 0 });
     expect((await me(new Request("http://localhost/api/me"))).status).toBe(401);
     setUserForTests(TEST_OWNER);
-    expect(await (await me(new Request("http://localhost/api/me"))).json()).toEqual({ email: "owner@localhost", role: "admin", creditUsd: null });
+    expect(await (await me(new Request("http://localhost/api/me"))).json()).toEqual({ email: "owner@localhost", role: "admin", creditUsd: null, pendingUsers: expect.any(Number) });
   });
 });

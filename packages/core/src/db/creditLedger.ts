@@ -171,7 +171,7 @@ export async function refundCharge(db: Db, entryId: string, note: string): Promi
   });
 }
 
-export async function grantCredit(db: Db, a: { userId: string; usd: number; note?: string; by: string }): Promise<void> {
+export async function grantCredit(db: Pick<Db, "insert">, a: { userId: string; usd: number; note?: string; by: string }): Promise<void> {
   await db.insert(creditEntries).values({
     userId: a.userId,
     amountUsd: String(round6(a.usd)),
@@ -182,7 +182,7 @@ export async function grantCredit(db: Db, a: { userId: string; usd: number; note
 }
 
 /** A signed correction by an admin. */
-export async function adjustCredit(db: Db, a: { userId: string; usd: number; note: string; by: string }): Promise<void> {
+export async function adjustCredit(db: Pick<Db, "insert">, a: { userId: string; usd: number; note: string; by: string }): Promise<void> {
   await db.insert(creditEntries).values({
     userId: a.userId,
     amountUsd: String(round6(a.usd)),
