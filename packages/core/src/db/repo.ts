@@ -1,4 +1,4 @@
-import { and, desc, eq, isNotNull, isNull, lt, ne, notInArray, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, lt, ne, sql, type SQL } from "drizzle-orm";
 import type { ContextCard, Transcript } from "../schemas.ts";
 import type { Db } from "./client.ts";
 import { clips, contextCards, sessionRecords, sessions, transcripts, type Stage } from "./schema.ts";
@@ -58,18 +58,6 @@ export async function listSessionsWithExpiredVideo(db: Db, olderThanDays: number
 /** `ready` sessions that still have their `audio.mp3` (the daily clean-up deletes it; nothing reads it after transcription). */
 export async function listSessionsWithAudioToRelease(db: Db): Promise<Session[]> {
   return db.select().from(sessions).where(and(eq(sessions.stage, "ready"), isNotNull(sessions.audioKey)));
-}
-
-/**
- * How many of the owner's videos are processing (the per-user `max_concurrent` limit): sessions in a stage before
- * `ready`, leaving out `failed` and `awaiting_context` (waiting for the journalist doesn't block a new upload).
- */
-export async function countProcessingSessions(db: Db, ownerId: string): Promise<number> {
-  const [row] = await db
-    .select({ n: sql<number>`count(*)::int` })
-    .from(sessions)
-    .where(and(eq(sessions.ownerId, ownerId), notInArray(sessions.stage, ["ready", "failed", "awaiting_context"])));
-  return row?.n ?? 0;
 }
 
 /** Deletes the session (its rows cascade) and its Ask threads in `ask_graph`, which no foreign key reaches. */

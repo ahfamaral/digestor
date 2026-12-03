@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { MIN_PASSWORD_CHARS } from "@digestor/core";
-import { adjustCredit, getUser, grantCredit, setPassword, setUserLimits, setUserStatus, type Db } from "@digestor/core/server";
+import { adjustCredit, getUser, grantCredit, setPassword, setUserLimits, setUserStatus } from "@digestor/core/server";
 import { requireAdmin } from "@/lib/currentUser";
 import { errorResponse } from "@/lib/http";
 import { getServer } from "@/lib/server";
@@ -53,7 +53,7 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
         maxConcurrent: b.limits.maxConcurrent ?? user.maxConcurrent,
       });
     }
-    if (b.password !== undefined) await setPassword(tx as unknown as Db, id, b.password);
+    if (b.password !== undefined) await setPassword(tx, id, b.password);
   });
   return Response.json({ ok: true });
 }

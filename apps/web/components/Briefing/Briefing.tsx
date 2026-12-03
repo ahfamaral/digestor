@@ -320,24 +320,28 @@ export function Briefing(props: BriefingProps) {
           ) : (
             <span className="after:ml-1.5 after:content-['·'] last:after:content-none">{t("preview.analysisVersion", { n: analysis.version })}</span>
           )}
-          <span className="after:ml-1.5 after:content-['·'] last:after:content-none">
-            <button
-              type="button"
-              aria-expanded={spendingOpen}
-              aria-controls="session-spending"
-              onClick={() => setSpendingOpen((o) => !o)}
-              className="-my-1 inline-block rounded-sm py-1 underline decoration-dotted underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand"
-            >
-              {t("cost.spendingButton")}
-            </button>
-          </span>
+          {props.spending && (
+            <span className="after:ml-1.5 after:content-['·'] last:after:content-none">
+              <button
+                type="button"
+                aria-expanded={spendingOpen}
+                aria-controls="session-spending"
+                onClick={() => setSpendingOpen((o) => !o)}
+                className="-my-1 inline-block rounded-sm py-1 underline decoration-dotted underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand"
+              >
+                {t("cost.spendingButton")}
+              </button>
+            </span>
+          )}
           {/* Last, so its "Hide" ends the line and never sits next to "Analysis v…". */}
           {props.card && <ContextBanner sessionId={session.id} card={props.card} sessionTitle={session.title} language={lang} />}
         </p>
-        <div id="session-spending" hidden={!spendingOpen} className="mt-2 max-w-2xl rounded-lg border border-border bg-white px-3 py-2 text-xs">
-          <p className="font-medium">{spendingLines(props.spending).summary}</p>
-          <p className="mt-0.5 text-muted-foreground">{spendingLines(props.spending).detail}</p>
-        </div>
+        {props.spending && (
+          <div id="session-spending" hidden={!spendingOpen} className="mt-2 max-w-2xl rounded-lg border border-border bg-white px-3 py-2 text-xs">
+            <p className="font-medium">{spendingLines(props.spending).summary}</p>
+            <p className="mt-0.5 text-muted-foreground">{spendingLines(props.spending).detail}</p>
+          </div>
+        )}
       </header>
 
       <ReadOnlyBanner />

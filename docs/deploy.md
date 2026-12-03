@@ -112,6 +112,8 @@ Migrations run automatically through the `migrate` service before `web` and `wor
 
 This update replaces the shared password (`APP_PASSWORD`) with accounts: anyone can register, nobody spends until the admin approves them and gives them credit. Migrations 0040 (`users`, `auth_sessions`, `credit_entries`, `sessions.is_public`, and the first admin's row `owner`, which already owns every existing session, clip, Ask thread and report) and 0041 (custom persons made by the pipeline go to `owner`). Nothing is reassigned: the owner keeps the id `owner`. Update when nothing is processing, never on demo day. First `C="docker compose -f docker-compose.yml -f docker-compose.prod.yml"`.
 
+Run steps 2 to 5 in one sitting, before the next daily clean-up (03:00 UTC), so the clean-up never runs between the migration and the demo videos being marked public.
+
 1. **Back up the database** (see Backups): `$C exec -T postgres pg_dump -U digestor -d digestor -Fc > digestor-$(date +%F)-before-accounts.dump`, and copy it off the server. Check `df -h /` (at least 15 GB free before the build).
 2. **`.env`:** delete the `APP_PASSWORD` line (compose no longer reads it; nothing checks it any more). Set `MIN_FREE_DISK_GB=5`. Leave `VIDEO_RETENTION_DAYS` as it is for now (step 6). Then `git pull` and `$C up -d --build`; `migrate` applies 0040 and 0041. From now on every page except the sign-in, register, legal pages and the Câmara monitor asks for an account.
 3. **Give the owner a sign-in** (the `owner` row has no password until then, so nobody can sign in as it). The password is read from `ADMIN_PASSWORD` only (at least 10 characters), never typed on the command line:
@@ -121,6 +123,8 @@ This update replaces the shared password (`APP_PASSWORD`) with accounts: anyone 
    $C exec -e ADMIN_PASSWORD worker pnpm --filter @digestor/worker exec tsx scripts/create-admin.ts you@example.com
    unset ADMIN_PASSWORD
    ```
+
+   Use an admin email different from the contact email on the Impressum page (`legal.impressum.contactBody` in `apps/web/messages/en.ts`): that one is public, and the admin sign-in shouldn't be guessable from it.
 
    It prints `The admin signs in as you@example.com.` Running it again changes the email or password and signs the owner out everywhere. It refuses an invalid email, a short password, or an email another account already has.
 4. **Sign in** at `https://<PUBLIC_HOSTNAME>/login` with that email: the Sessions page lists every existing video, with its clips and Ask threads. The app bar shows "Admin" and, once people register, "N waiting".

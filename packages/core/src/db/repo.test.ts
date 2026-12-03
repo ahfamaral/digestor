@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import { clips, sessionRecords, sessions } from "./schema.ts";
 import { dayRef } from "../recordRef.ts";
 import {
-  countProcessingSessions, createSession, deleteSession, getContextCard, getSession, getTranscript, listSessionsWithAudioToRelease, listSessionsWithExpiredVideo, saveContextCard,
+  createSession, deleteSession, getContextCard, getSession, getTranscript, listSessionsWithAudioToRelease, listSessionsWithExpiredVideo, saveContextCard,
   listPublicSessionSummaries, listSessionSummaries, saveTranscript, setStage, transitionStage, updateSession, type Session,
 } from "./repo.ts";
 
@@ -164,21 +164,5 @@ describe("listSessionsWithAudioToRelease", () => {
     await make("preparing_preview", true);
     await make("transcribing", true);
     expect((await listSessionsWithAudioToRelease(db)).map((r) => r.id)).toEqual([ready.id]);
-  });
-});
-
-describe("countProcessingSessions", () => {
-  it("counts the owner's sessions before ready, leaving out failed, awaiting_context and other owners", async () => {
-    // beforeEach made one `uploaded` session for "owner"
-    const stages = ["downloading", "transcribing", "preparing_preview", "ready", "failed", "awaiting_context"] as const;
-    for (const stage of stages) {
-      const row = await createSession(db, { ownerId: "owner", title: stage, source: "upload" });
-      await setStage(db, row.id, stage, 10);
-    }
-    const other = await createSession(db, { ownerId: "someone-else", title: "x", source: "upload" });
-    await setStage(db, other.id, "transcribing", 10);
-    expect(await countProcessingSessions(db, "owner")).toBe(4); // uploaded, downloading, transcribing, preparing_preview
-    expect(await countProcessingSessions(db, "someone-else")).toBe(1);
-    expect(await countProcessingSessions(db, "nobody")).toBe(0);
   });
 });

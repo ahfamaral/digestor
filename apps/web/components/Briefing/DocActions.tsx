@@ -21,7 +21,7 @@ function fileName(title: string, language: string | null): string {
 /**
  * The briefing document's actions: copy it as text, export it as .md, share the page link, and read it in another
  * language (with its translating / failed / machine-translation notes). "Read in" is a paid translation: not offered
- * on a read-only screen.
+ * on a read-only screen. The .md download isn't offered to a demo viewer.
  */
 export function DocActions({
   title,
@@ -41,7 +41,7 @@ export function DocActions({
   moments: MomentWithHighlights[];
   tr: BriefingTranslation;
 }) {
-  const readOnly = useReadOnly().readOnly;
+  const { readOnly, reason } = useReadOnly();
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   useEffect(() => {
     if (!notice?.ok) return;
@@ -78,9 +78,12 @@ export function DocActions({
         <button type="button" className={ACT} onClick={() => void copy(markdown(), t("preview.copied"))}>
           {t("preview.copyText")}
         </button>
-        <button type="button" className={ACT} onClick={exportMarkdown}>
-          {t("preview.export")}
-        </button>
+        {/* A demo viewer can't download anything (copying the text and the link stays). */}
+        {reason !== "demo" && (
+          <button type="button" className={ACT} onClick={exportMarkdown}>
+            {t("preview.export")}
+          </button>
+        )}
         <button type="button" className={ACT} title={t("preview.shareNote")} onClick={() => void copy(window.location.href, t("preview.linkCopied"))}>
           {t("preview.shareLink")}
         </button>

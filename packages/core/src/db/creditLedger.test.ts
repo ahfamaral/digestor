@@ -6,8 +6,8 @@ import { createUser, setUserStatus } from "./accounts.ts";
 import { createSession, deleteSession, setStage } from "./repo.ts";
 import { creditEntries } from "./schema.ts";
 import {
-  EARLY_FAIL_STAGES, adjustCredit, charge, creditBalance, creditSummary, grantCredit, refundCharge, refundIfFailedEarly,
-  refundReservation, settleReservation,
+  EARLY_FAIL_STAGES, IN_FLIGHT_HOURS, PROCESSING_EXCLUDED, adjustCredit, charge, creditBalance, creditSummary, grantCredit,
+  refundCharge, refundIfFailedEarly, refundOrphanVideoCharges, refundReservation, settleReservation,
 } from "./creditLedger.ts";
 
 let db: Db;
@@ -91,6 +91,22 @@ describe("charge with a processing limit (maxConcurrent)", () => {
     expect(await db.select().from(creditEntries).where(eq(creditEntries.kind, "charge"))).toHaveLength(0);
     await setStage(db, s.id, "awaiting_context", 55); // waiting for the journalist doesn't count
     expect((await video(a, freshId())).ok).toBe(true);
+  });
+
+  it("counts every stage before ready except failed and awaiting_context (PROCESSING_EXCLUDED, the one rule)", async () => {
+    expect(PROCESSING_EXCLUDED).toEqual(["ready", "failed", "awaiting_context"]);
+    for (const stage of ["uploaded", "downloading", "transcribing", "preparing_preview"] as const) {
+      const a = await approved(5);
+      const s = await createSession(db, { ownerId: a, title: stage, source: "upload" });
+      await setStage(db, s.id, stage, 10);
+      expect(await video(a, freshId())).toMatchObject({ ok: false, reason: "concurrency" });
+    }
+    for (const stage of PROCESSING_EXCLUDED) {
+      const a = await approved(5);
+      const s = await createSession(db, { ownerId: a, title: stage, source: "upload" });
+      await setStage(db, s.id, stage, 10);
+      expect((await video(a, freshId())).ok).toBe(true);
+    }
   });
 
   it("counts a reservation whose session row doesn't exist yet (an upload still streaming), for every new-video action", async () => {
@@ -272,6 +288,59 @@ describe("refundIfFailedEarly", () => {
   });
   it("EARLY_FAIL_STAGES are the stages before transcription", () => {
     expect(EARLY_FAIL_STAGES).toEqual(["uploaded", "downloading", "preparing"]);
+  });
+});
+
+describe("refundOrphanVideoCharges", () => {
+  const HOUR = 3_600_000;
+  const later = (hours: number) => new Date(Date.now() + hours * HOUR);
+  async function videoCharge(userId: string, action: "upload" | "youtube" | "clip_speech", sessionId = crypto.randomUUID()) {
+    const r = await charge(db, { userId, action, usd: 0.71, sessionId });
+    if (!r.ok) throw new Error("charge");
+    return { entryId: r.entryId, sessionId };
+  }
+
+  it.each(["upload", "youtube", "clip_speech"] as const)("gives back a %s charge older than IN_FLIGHT_HOURS whose session row never appeared, once", async (action) => {
+    const a = await approved(1);
+    const { entryId } = await videoCharge(a, action);
+    expect(await refundOrphanVideoCharges(db, later(IN_FLIGHT_HOURS - 1))).toBe(0); // still in flight
+    expect(await creditBalance(db, a)).toBe(0.29);
+    expect(await refundOrphanVideoCharges(db, later(IN_FLIGHT_HOURS + 1))).toBe(1);
+    expect(await refundOrphanVideoCharges(db, later(IN_FLIGHT_HOURS + 1))).toBe(0); // a second run: fully refunded, skipped
+    expect(await creditBalance(db, a)).toBe(1);
+    const refunds = await db.select().from(creditEntries).where(eq(creditEntries.kind, "refund"));
+    expect(refunds).toMatchObject([{ ref: entryId, key: `refund:${entryId}`, amountUsd: "0.710000" }]);
+  });
+
+  it("never touches a charge whose session row exists, nor one already settled, nor other actions", async () => {
+    const a = await approved(2);
+    const kept = await videoCharge(a, "upload");
+    await createSession(db, { id: kept.sessionId, ownerId: a, title: "T", source: "upload" });
+    const settled = await videoCharge(a, "youtube");
+    await createSession(db, { id: settled.sessionId, ownerId: a, title: "T", source: "youtube" });
+    await settleReservation(db, settled.sessionId, 0.2);
+    await deleteSession(db, settled.sessionId); // processed, then gone: not an orphan
+    await charge(db, { userId: a, action: "ask", usd: 0.01, sessionId: crypto.randomUUID() });
+    const before = await creditBalance(db, a);
+    expect(await refundOrphanVideoCharges(db, later(IN_FLIGHT_HOURS + 1))).toBe(0);
+    expect(await creditBalance(db, a)).toBe(before);
+  });
+
+  it("skips a fully refunded orphan and tops up a partly refunded one", async () => {
+    const a = await approved(2);
+    const full = await videoCharge(a, "upload");
+    await refundCharge(db, full.entryId, "start failed");
+    const partly = await videoCharge(a, "youtube");
+    await db.insert(creditEntries).values({ userId: a, amountUsd: "0.2", kind: "refund", ref: partly.entryId, sessionId: partly.sessionId, key: "test-part" });
+    expect(await refundOrphanVideoCharges(db, later(IN_FLIGHT_HOURS + 1))).toBe(1);
+    expect(await creditBalance(db, a)).toBe(2);
+  });
+
+  it("concurrent runs refund an orphan once", async () => {
+    const a = await approved(1);
+    await videoCharge(a, "upload");
+    await Promise.all([1, 2, 3].map(() => refundOrphanVideoCharges(db, later(IN_FLIGHT_HOURS + 1))));
+    expect(await creditBalance(db, a)).toBe(1);
   });
 });
 

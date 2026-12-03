@@ -37,7 +37,8 @@ import { DELETE as deleteTrack, PATCH as patchTrack } from "./tracks/[id]/route"
 /**
  * The isolation matrix: user B (approved) reaches none of user A's data by id. Private: every read and every write
  * answers 404 and sends no job. Public (a demo session): B reads the session, its events and the preview copy, never
- * writes, never downloads clip files, the zip or SRT/VTT. A reaches all of it.
+ * writes, never downloads clip files, the zip or SRT/VTT. Signed out: 401 everywhere. A reaches all of it, with the
+ * exact status each route gives the owner.
  */
 
 let h: Harness;
@@ -121,46 +122,53 @@ const file = (sessionId: string, rel: string) =>
 
 type Call = { name: string; run: () => Promise<Response> };
 
-/** Every read of A's data by id. `publicRead`: B may read it once the session is public. */
-const reads = (): (Call & { publicRead: boolean })[] => [
-  { name: "GET translations", publicRead: true, run: () => getTranslation(get("http://localhost/x?language=pt"), ctx(seed.analysisId)) },
-  { name: "GET clip checks", publicRead: true, run: () => getChecks(get(), ctx(seed.clipId)) },
-  { name: "GET clip tracks", publicRead: true, run: () => getTracks(get(), ctx(seed.clipId)) },
-  { name: "GET proxy file", publicRead: true, run: () => file(seed.sessionId, "proxy.mp4") },
-  { name: "GET proxy file as a download", publicRead: false, run: () => file(seed.sessionId, "proxy.mp4?download=1") },
-  { name: "GET thumb file", publicRead: true, run: () => file(seed.sessionId, `thumbs/${seed.momentId}.jpg`) },
-  { name: "GET clip file", publicRead: false, run: () => file(seed.sessionId, `clips/${seed.clipId}.mp4`) },
-  { name: "GET track SRT", publicRead: false, run: () => file(seed.sessionId, `clips/${seed.clipId}.en.srt`) },
-  { name: "GET Ask conversation", publicRead: false, run: () => getAsk(get(), ctx(seed.sessionId)) },
-  { name: "GET download", publicRead: false, run: () => getDownload(get("http://localhost/x?choice=files&check=1"), ctx(seed.sessionId)) },
-  { name: "GET events", publicRead: true, run: () => getEvents(get(), ctx(seed.sessionId)) },
-  { name: "GET find-more", publicRead: true, run: () => getFindMore(get(`http://localhost/x?personId=${seed.personId}`), ctx(seed.sessionId)) },
-  { name: "GET record", publicRead: true, run: () => getRecord(get(), ctx(seed.sessionId)) },
-  { name: "GET selections", publicRead: true, run: () => getSelections(get(), ctx(seed.sessionId)) },
+/**
+ * Every read of A's data by id. `publicRead`: B may read it once the session is public. `own`: the exact status A gets
+ * (translations: none made yet, answered with its own 404 copy, never "not found").
+ */
+const reads = (): (Call & { publicRead: boolean; own: number })[] => [
+  { name: "GET translations", publicRead: true, own: 404, run: () => getTranslation(get("http://localhost/x?language=pt"), ctx(seed.analysisId)) },
+  { name: "GET clip checks", publicRead: true, own: 200, run: () => getChecks(get(), ctx(seed.clipId)) },
+  { name: "GET clip tracks", publicRead: true, own: 200, run: () => getTracks(get(), ctx(seed.clipId)) },
+  { name: "GET proxy file", publicRead: true, own: 200, run: () => file(seed.sessionId, "proxy.mp4") },
+  { name: "GET proxy file as a download", publicRead: false, own: 200, run: () => file(seed.sessionId, "proxy.mp4?download=1") },
+  { name: "GET thumb file", publicRead: true, own: 200, run: () => file(seed.sessionId, `thumbs/${seed.momentId}.jpg`) },
+  { name: "GET clip file", publicRead: false, own: 200, run: () => file(seed.sessionId, `clips/${seed.clipId}.mp4`) },
+  { name: "GET track SRT", publicRead: false, own: 200, run: () => file(seed.sessionId, `clips/${seed.clipId}.en.srt`) },
+  { name: "GET Ask conversation", publicRead: false, own: 200, run: () => getAsk(get(), ctx(seed.sessionId)) },
+  { name: "GET download", publicRead: false, own: 200, run: () => getDownload(get("http://localhost/x?choice=files&check=1"), ctx(seed.sessionId)) },
+  { name: "GET events", publicRead: true, own: 200, run: () => getEvents(get(), ctx(seed.sessionId)) },
+  { name: "GET find-more", publicRead: true, own: 200, run: () => getFindMore(get(`http://localhost/x?personId=${seed.personId}`), ctx(seed.sessionId)) },
+  { name: "GET record", publicRead: true, own: 200, run: () => getRecord(get(), ctx(seed.sessionId)) },
+  { name: "GET selections", publicRead: true, own: 200, run: () => getSelections(get(), ctx(seed.sessionId)) },
 ];
 
-/** Every write to A's data by id (bodies are valid, so only ownership can refuse them). */
-const writes = (): Call[] => [
-  { name: "POST translations", run: () => postTranslation(send("POST", { language: "pt" }), ctx(seed.analysisId)) },
-  { name: "POST ask-actions", run: () => postAskAction(send("POST", { decision: "confirm" }), ctx(seed.actionId)) },
-  { name: "PATCH clip", run: () => patchClip(send("PATCH", { format: "9:16" }), ctx(seed.clipId)) },
-  { name: "POST clip checks", run: () => postChecks(send("POST"), ctx(seed.clipId)) },
-  { name: "POST clip tracks", run: () => postTracks(send("POST", { language: "de" }), ctx(seed.clipId)) },
-  { name: "POST clip undo", run: () => postUndo(send("POST"), ctx(seed.clipId)) },
-  { name: "POST clips merge", run: () => postMerge(send("POST", { clipIds: [seed.clipId, seed.clip2Id] })) },
-  { name: "PUT moment selection", run: () => putSelection(send("PUT", { status: "rejected" }), ctx(seed.momentId)) },
-  { name: "POST report", run: () => postReport(send("POST", { sessionId: seed.sessionId, targetKind: "moment", targetId: seed.momentId })) },
-  { name: "POST Ask question", run: () => postAsk(send("POST", { question: "What happened?" }), ctx(seed.sessionId)) },
-  { name: "POST Ask archive", run: () => postArchive(send("POST"), ctx(seed.sessionId)) },
-  { name: "POST confirm clips", run: () => postConfirm(send("POST", { momentIds: [seed.momentId] }), ctx(seed.sessionId)) },
-  { name: "POST context", run: () => postContext(send("POST", { action: "skip" }), ctx(seed.sessionId)) },
-  { name: "POST export", run: () => postExport(send("POST", { clipIds: [seed.clipId] }), ctx(seed.sessionId)) },
-  { name: "POST find-more", run: () => postFindMore(send("POST", { personId: seed.personId }), ctx(seed.sessionId)) },
-  { name: "POST names", run: () => postNames(send("POST", { action: "anonymous", speakerId: "A" }), ctx(seed.sessionId)) },
-  { name: "POST reanalyze", run: () => postReanalyze(send("POST", { profile: "interview" }), ctx(seed.sessionId)) },
-  { name: "POST record", run: () => postRecord(send("POST", { ref: "2026-10-21" }), ctx(seed.sessionId)) },
-  { name: "PATCH track", run: () => patchTrack(send("PATCH", { approve: true }), ctx(seed.trackId)) },
-  { name: "DELETE track", run: () => deleteTrack(send("DELETE"), ctx(seed.trackId)) },
+/**
+ * Every write to A's data by id (bodies are valid, so only ownership can refuse them). `own`: the exact status A gets,
+ * in this order (A has no credit, so paid actions answer 409; the track is deleted last).
+ */
+const writes = (): (Call & { own: number })[] => [
+  { name: "POST translations", own: 409, run: () => postTranslation(send("POST", { language: "pt" }), ctx(seed.analysisId)) },
+  { name: "POST ask-actions", own: 200, run: () => postAskAction(send("POST", { decision: "confirm" }), ctx(seed.actionId)) },
+  { name: "PATCH clip", own: 200, run: () => patchClip(send("PATCH", { format: "9:16" }), ctx(seed.clipId)) },
+  { name: "POST clip checks", own: 200, run: () => postChecks(send("POST"), ctx(seed.clipId)) },
+  { name: "POST clip tracks", own: 409, run: () => postTracks(send("POST", { language: "de" }), ctx(seed.clipId)) },
+  { name: "POST clip undo", own: 200, run: () => postUndo(send("POST"), ctx(seed.clipId)) },
+  { name: "POST clips merge", own: 200, run: () => postMerge(send("POST", { clipIds: [seed.clipId, seed.clip2Id] })) },
+  { name: "PUT moment selection", own: 200, run: () => putSelection(send("PUT", { status: "rejected" }), ctx(seed.momentId)) },
+  { name: "POST report", own: 201, run: () => postReport(send("POST", { sessionId: seed.sessionId, targetKind: "moment", targetId: seed.momentId })) },
+  { name: "POST Ask question", own: 409, run: () => postAsk(send("POST", { question: "What happened?" }), ctx(seed.sessionId)) },
+  { name: "POST Ask archive", own: 200, run: () => postArchive(send("POST"), ctx(seed.sessionId)) },
+  { name: "POST confirm clips", own: 200, run: () => postConfirm(send("POST", { momentIds: [seed.momentId] }), ctx(seed.sessionId)) },
+  { name: "POST context", own: 409, run: () => postContext(send("POST", { action: "skip" }), ctx(seed.sessionId)) },
+  { name: "POST export", own: 400, run: () => postExport(send("POST", { clipIds: [seed.clipId] }), ctx(seed.sessionId)) },
+  // The person is A's but isn't named in this video: the route's own 404 copy, not "not found".
+  { name: "POST find-more", own: 404, run: () => postFindMore(send("POST", { personId: seed.personId }), ctx(seed.sessionId)) },
+  { name: "POST names", own: 200, run: () => postNames(send("POST", { action: "anonymous", speakerId: "A" }), ctx(seed.sessionId)) },
+  { name: "POST reanalyze", own: 409, run: () => postReanalyze(send("POST", { profile: "interview" }), ctx(seed.sessionId)) },
+  { name: "POST record", own: 202, run: () => postRecord(send("POST", { ref: "2026-10-21" }), ctx(seed.sessionId)) },
+  { name: "PATCH track", own: 409, run: () => patchTrack(send("PATCH", { approve: true }), ctx(seed.trackId)) },
+  { name: "DELETE track", own: 204, run: () => deleteTrack(send("DELETE"), ctx(seed.trackId)) },
 ];
 
 async function statusOf(res: Response): Promise<{ status: number; error: string | null }> {
@@ -227,11 +235,11 @@ describe("user B on user A's public (demo) session", () => {
   it("reads the session, its events and the preview copy, but never A's downloads or Ask thread", async () => {
     for (const c of reads()) {
       const r = await statusOf(await c.run());
-      if (c.publicRead) expect({ name: c.name, error: r.error }).not.toEqual({ name: c.name, error: expect.stringMatching(NOT_FOUND) });
-      else expect({ name: c.name, ...r }).toEqual({ name: c.name, status: 404, error: expect.stringMatching(NOT_FOUND) });
-    }
-    for (const c of reads().filter((x) => ["GET events", "GET proxy file", "GET selections", "GET clip tracks", "GET clip checks"].includes(x.name))) {
-      expect({ name: c.name, status: (await c.run().then(statusOf)).status }).toEqual({ name: c.name, status: 200 });
+      // A public read answers exactly as it does for A (translations: none made yet, its own 404 copy).
+      if (c.publicRead) {
+        expect({ name: c.name, status: r.status }).toEqual({ name: c.name, status: c.own });
+        expect({ name: c.name, error: r.error }).not.toEqual({ name: c.name, error: expect.stringMatching(NOT_FOUND) });
+      } else expect({ name: c.name, ...r }).toEqual({ name: c.name, status: 404, error: expect.stringMatching(NOT_FOUND) });
     }
     // The demo shows the owner's layer: A's selections, read only.
     expect(await (await getSelections(get(), ctx(seed.sessionId))).json()).toEqual({ selections: { [seed.momentId]: "approved" } });
@@ -247,6 +255,27 @@ describe("user B on user A's public (demo) session", () => {
   });
 });
 
+describe("signed out", () => {
+  beforeAll(async () => {
+    await setPublic(true); // even a demo session needs an account
+    setUserForTests(null);
+  });
+  afterAll(() => setPublic(false));
+
+  it("every read, write and list answers 401 \"Please sign in.\" and sends no job", async () => {
+    const lists: Call[] = [
+      { name: "GET library-ask", run: () => getLibrary(get()) },
+      { name: "GET persons", run: () => getPersons(get("http://localhost/api/persons?q=Zelda")) },
+      { name: "GET reports", run: () => getReports(get()) },
+    ];
+    for (const c of [...reads(), ...writes(), ...lists]) {
+      const r = await statusOf(await c.run());
+      expect({ name: c.name, ...r }).toEqual({ name: c.name, status: 401, error: "Please sign in." });
+    }
+    expect(h.send).not.toHaveBeenCalled();
+  });
+});
+
 describe("user A on their own session", () => {
   beforeAll(async () => {
     await setPublic(false);
@@ -256,6 +285,7 @@ describe("user A on their own session", () => {
   it("reaches every read", async () => {
     for (const c of reads()) {
       const r = await statusOf(await c.run());
+      expect({ name: c.name, status: r.status }).toEqual({ name: c.name, status: c.own });
       expect({ name: c.name, error: r.error }).not.toEqual({ name: c.name, error: expect.stringMatching(NOT_FOUND) });
     }
     expect((await statusOf(await file(seed.sessionId, `clips/${seed.clipId}.mp4`))).status).toBe(200);
@@ -274,6 +304,7 @@ describe("user A on their own session", () => {
   it("reaches every write (none answers not found)", async () => {
     for (const c of writes()) {
       const r = await statusOf(await c.run());
+      expect({ name: c.name, status: r.status }).toEqual({ name: c.name, status: c.own });
       expect({ name: c.name, error: r.error }).not.toEqual({ name: c.name, error: expect.stringMatching(NOT_FOUND) });
     }
   });

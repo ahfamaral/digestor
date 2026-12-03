@@ -62,9 +62,12 @@ mkdir -p ~/.cache/digestor-run && cd ~/.cache/digestor-run && ( [ -f package.jso
 
 The scripts launch **Google Chrome** (`channel: "chrome"`), because Playwright's bundled Chromium cannot play H.264 (the proxy and clips). Install Chrome on the host once.
 
+Every page except the sign-in, register, legal pages and the Câmara monitor needs an account. On dev the first admin (`owner`, who owns every seeded session) signs in as `owner@digestor.local`; its password is in `secrets/dev-admin-password.txt`. Never print, echo or paste that password (not in commands, logs or reports): point the script at the file and let it read it. The script signs in through the form whenever a page redirects to `/login`. Without that file, give the owner a password once with `scripts/create-admin.ts` (see `docs/deploy.md`, accounts section, step 3: the password goes in through `ADMIN_PASSWORD`, never on the command line). To look as an ordinary user, register one at `/register` and approve it on `/admin`; delete such test accounts afterwards.
+
 Then (from the repo root):
 
 ```bash
+DIGESTOR_EMAIL=owner@digestor.local DIGESTOR_PASSWORD_FILE=secrets/dev-admin-password.txt \
 node .claude/skills/digestor-run/scripts/drive.mjs --out <scratch>/shots \
   --visit / --visit /s/<contextId> --visit /s/<readyId> \
   --visit /s/<readyId>/prepare --visit /s/<readyId>/export --visit /reports \
@@ -74,12 +77,12 @@ node .claude/skills/digestor-run/scripts/drive.mjs --out <scratch>/shots \
 ```
 
 - `--visit <path>` full-page screenshot; `--keys <path>=k1,k2` presses keys in order with a screenshot after each (`/` opens the Ask drawer on the Briefing page, `Escape` closes it; there are no letter shortcuts); `--upload <file>` goes through the upload page (`/new`) and follows the redirect to `/s/<id>`; `--mobile` adds a 390 px-wide copy of each shot.
-- If `APP_PASSWORD` is set, pass `--password` (or export `APP_PASSWORD`); the script logs in when redirected to `/login`.
+- Sign-in: `DIGESTOR_EMAIL` (or `--email`) and the password from `DIGESTOR_PASSWORD_FILE` (preferred) or `DIGESTOR_PASSWORD`; there is no `--password` flag, so the password never shows on a command line. A failed sign-in stops the script with the page's own message ("Wrong email or password.", or "Too many attempts…" after five wrong tries from this address).
 - Console errors, uncaught page errors and 5xx responses go to `<out>/errors.txt`. An empty file is part of "it works".
 
 Then **look at the screenshots** (Read the PNGs) — a screenshot nobody looked at proves nothing. Check: the stepper shows the right step, badges/labels use the spec's wording ("Heated", "Key point", "Light moment"), nothing overflows at 390 px, errors render inline.
 
-For flows the script doesn't cover (Confirm, trim, 9:16, credit, adding a subtitle language, Export and waiting for "Rendered"), write a short throwaway Playwright script in your scratch directory using the same `createRequire(~/.cache/digestor-run/package.json)` trick as `drive.mjs`; prefer role/label selectors (`getByRole`, `getByLabel`). Handy ones: on the Briefing page the rows' buttons are "Approve: <title>" / "Skip: <title>" (`aria-pressed`), the level checkboxes "Exchanges" / "Passages" / "Punchlines", the status filter `#show-status`, and the confirm button "Prepare clips" (it opens a dialog; its own "Prepare clips" button goes on); the Prepare fields are labelled "Start" / "End", "Crop position", the credit input has the placeholder "e.g. the channel or broadcaster", the language Dropdown (a button, not a `select`) is "Subtitle language" and its button "Add"; the way on to Export is a *link* "Export ready clips" (on Export itself the button that starts rendering is "Make the videos"); a finished render shows "Rendered".
+For flows the script doesn't cover (Confirm, trim, 9:16, credit, adding a subtitle language, Export and waiting for "Rendered"), write a short throwaway Playwright script in your scratch directory using the same `createRequire(~/.cache/digestor-run/package.json)` trick and the same sign-in (`#login-email`, `#login-password`, password read from `DIGESTOR_PASSWORD_FILE`) as `drive.mjs`; prefer role/label selectors (`getByRole`, `getByLabel`). Handy ones: on the Briefing page the rows' buttons are "Approve: <title>" / "Skip: <title>" (`aria-pressed`), the level checkboxes "Exchanges" / "Passages" / "Punchlines", the status filter `#show-status`, and the confirm button "Prepare clips" (it opens a dialog; its own "Prepare clips" button goes on); the Prepare fields are labelled "Start" / "End", "Crop position", the credit input has the placeholder "e.g. the channel or broadcaster", the language Dropdown (a button, not a `select`) is "Subtitle language" and its button "Add"; the way on to Export is a *link* "Export ready clips" (on Export itself the button that starts rendering is "Make the videos"); a finished render shows "Rendered".
 
 The full journalist pass to run before calling a UI change done: Briefing (`/` Ask drawer; approve 2 moments and skip 1 with the buttons, click one again to undo; untick a level; pick a highlight-type chip that hides an approved moment to see "N approved · M hidden by filters" and "Show hidden") → "Prepare clips" → Prepare (trim, 9:16, credit, add a language) → Export (render), at 1280 and 390 px.
 

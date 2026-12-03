@@ -3,10 +3,10 @@ import { sql } from "drizzle-orm";
 import { PgBoss } from "pg-boss";
 import { QUEUES } from "@digestor/core";
 import {
-  charge, claimClipRender, createClip, createDb, createUser, creditBalance, grantCredit, setUserStatus, createSession, createTrack, getAnalysisVersion, getClip, getSession, getTrack,
+  IN_FLIGHT_HOURS, charge, claimClipRender, createClip, refundCharge, createDb, createUser, creditBalance, grantCredit, setUserStatus, createSession, createTrack, getAnalysisVersion, getClip, getSession, getTrack,
   addLibraryAskMessage, claimLibraryAskMessage, getLibraryAskMessage, claimFindMore, claimProxy, claimRecordFetch, requestProxy, getSessionRecord, linkRecord, createCustomPerson, getFindMore, getTranslation, requestFindMore, requestTranslation, setTrackBurnStatus, startAnalysisVersion, updateSession, type Db, type Stage,
 } from "@digestor/core/server";
-import { STUCK_MESSAGE, sweepStaleJobRows, sweepStaleSessions } from "./sweep.js";
+import { STUCK_MESSAGE, sweepOrphanCharges, sweepStaleJobRows, sweepStaleSessions } from "./sweep.js";
 
 const url = process.env.TEST_DATABASE_URL;
 const d = url ? describe : describe.skip;
@@ -120,11 +120,105 @@ d("sweepStaleSessions", () => {
     expect(await creditBalance(db, early)).toBe(1);
   });
 
+  async function paidUser(usd = 1) {
+    const u = (await createUser(db, { email: `sweep-${Math.random().toString(36).slice(2)}@x.com`, password: "pw" }))!;
+    await setUserStatus(db, u.id, "approved", "owner");
+    await grantCredit(db, { userId: u.id, usd, by: "owner" });
+    return u.id;
+  }
+
+  it("a session left in 'uploaded' with no live job is failed and refunded; one with a queued start job is spared", async () => {
+    const u = await paidUser();
+    const stuck = await seed("uploaded", 200, u);
+    const queued = await seed("uploaded", 200, u);
+    await job(QUEUES.start, queued, "created");
+    const recent = await seed("uploaded", 10, u);
+    await charge(db, { userId: u, action: "upload", usd: 0.71, sessionId: stuck });
+    const ids = await sweepStaleSessions(db);
+    expect(ids).toContain(stuck);
+    expect(ids).not.toContain(queued);
+    expect(ids).not.toContain(recent);
+    expect(await getSession(db, stuck)).toMatchObject({ stage: "failed", error: "Processing stopped unexpectedly. Please start over." });
+    expect((await getSession(db, queued))?.stage).toBe("uploaded");
+    expect((await getSession(db, recent))?.stage).toBe("uploaded");
+    expect(await creditBalance(db, u)).toBe(1);
+  });
+
+  it("a refund that throws leaves the session unfailed (same transaction); the next sweep fails and refunds it", async () => {
+    const u = await paidUser();
+    const id = await seed("downloading", 200, u);
+    // A NaN amount makes the refund throw (giveBack's finite guard) after the session row was updated in the transaction.
+    const [bad] = (await db.execute<{ id: string }>(sql`
+      insert into credit_entries (user_id, amount_usd, kind, action, session_id) values (${u}, 'NaN', 'charge', 'youtube', ${id}) returning id
+    `)).rows;
+    const repair = () => db.execute(sql`update credit_entries set amount_usd = -0.71 where id = ${bad!.id}::uuid`);
+    try {
+      await expect(sweepStaleSessions(db)).rejects.toThrow(AggregateError);
+      expect((await getSession(db, id))?.stage).toBe("downloading");
+    } finally {
+      await repair(); // never leave a NaN row behind for other tests' sweeps
+    }
+    expect(await sweepStaleSessions(db)).toContain(id);
+    expect((await getSession(db, id))?.stage).toBe("failed");
+    expect(await creditBalance(db, u)).toBe(1);
+  });
+
   it("fails the running version of a session it fails", async () => {
     const id = await seed("finding_moments", 300);
     const v = await runningVersion(id, 1); // version is recent, but the session is dead
     expect(await sweepStaleSessions(db)).toContain(id);
     expect((await getAnalysisVersion(db, v))?.status).toBe("failed");
+  });
+});
+
+d("sweepOrphanCharges", () => {
+  let db: Db;
+  let close: () => Promise<void>;
+  beforeAll(() => {
+    ({ db, close } = createDb(url!));
+  });
+  afterAll(() => close());
+
+  const later = (hours: number) => new Date(Date.now() + hours * 3_600_000);
+  async function paidUser(usd = 2) {
+    const u = (await createUser(db, { email: `orphan-${Math.random().toString(36).slice(2)}@x.com`, password: "pw" }))!;
+    await setUserStatus(db, u.id, "approved", "owner");
+    await grantCredit(db, { userId: u.id, usd, by: "owner" });
+    return u.id;
+  }
+  async function videoCharge(userId: string, action: "upload" | "youtube" | "clip_speech", sessionId: string = crypto.randomUUID()) {
+    const r = await charge(db, { userId, action, usd: 0.71, sessionId });
+    if (!r.ok) throw new Error("charge refused");
+    return r.entryId;
+  }
+
+  it("gives back a new-video charge with no session row once it is older than IN_FLIGHT_HOURS, once across two sweeps", async () => {
+    const u = await paidUser(1);
+    const entryId = await videoCharge(u, "upload");
+    await sweepOrphanCharges(db, later(IN_FLIGHT_HOURS - 1)); // still in flight (an upload may be streaming)
+    expect(await creditBalance(db, u)).toBe(0.29);
+    await sweepOrphanCharges(db, later(IN_FLIGHT_HOURS + 1));
+    await sweepOrphanCharges(db, later(IN_FLIGHT_HOURS + 1));
+    expect(await creditBalance(db, u)).toBe(1);
+    const refunds = (await db.execute<{ ref: string; key: string }>(sql`select ref, key from credit_entries where kind = 'refund' and user_id = ${u}`)).rows;
+    expect(refunds).toEqual([{ ref: entryId, key: `refund:${entryId}` }]);
+    // The user's processing slot is free again (the charge no longer counts in flight either).
+    expect((await charge(db, { userId: u, action: "youtube", usd: 0.3, sessionId: crypto.randomUUID(), maxConcurrent: 1 })).ok).toBe(true);
+  });
+
+  it("never touches a charge whose session row exists, and skips a fully refunded one", async () => {
+    const u = await paidUser(2);
+    const sessionId = crypto.randomUUID();
+    await videoCharge(u, "youtube", sessionId);
+    await createSession(db, { id: sessionId, ownerId: u, source: "youtube", title: "has a row" });
+    const refunded = await videoCharge(u, "clip_speech");
+    await refundCharge(db, refunded, "start failed");
+    const before = await creditBalance(db, u);
+    expect(before).toBe(1.29);
+    await sweepOrphanCharges(db, later(IN_FLIGHT_HOURS + 1));
+    expect(await creditBalance(db, u)).toBe(before);
+    const rows = (await db.execute<{ n: number }>(sql`select count(*)::int as n from credit_entries where kind = 'refund' and user_id = ${u}`)).rows;
+    expect(rows[0]!.n).toBe(1); // only the earlier refund
   });
 });
 

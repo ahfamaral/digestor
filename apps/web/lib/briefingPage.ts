@@ -63,8 +63,8 @@ export interface BriefingProps {
   earlier: { count: number; version: number } | null;
   /** The empty Ask drawer's example questions, from this session's topics and names (`askExamples`). */
   askExamples: string[];
-  /** What this session has cost: estimates, and the LLM dollars its analysis versions recorded (the "Spending" line). */
-  spending: Spending;
+  /** What this session has cost: estimates, and the LLM dollars its analysis versions recorded (the "Spending" line); null for a viewer. */
+  spending: Spending | null;
 }
 
 /**
@@ -168,6 +168,7 @@ export async function loadBriefingPage(db: Db, session: Session, access: Access 
     types,
     earlier: earlierSelections(byVersion, analysisId),
     askExamples: askExamples({ topics: askExampleTopics(topics), names: askExampleNames(names, words, sensitive) }),
-    spending: sessionSpending({ durationMs, hasVideo: session.hasVideo, transcribed: transcript !== null, analyses: versions }),
+    // The owner's money: a demo viewer never sees it.
+    spending: access === "owner" ? sessionSpending({ durationMs, hasVideo: session.hasVideo, transcribed: transcript !== null, analyses: versions }) : null,
   };
 }

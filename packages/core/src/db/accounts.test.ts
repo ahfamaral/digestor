@@ -6,8 +6,7 @@ import {
   createAuthSession, createUser, deleteAuthSession, deleteExpiredAuthSessions, deleteUserSessions, findUserByEmail, getUser, setPassword,
   setUserLimits, setUserLogin, setUserStatus, userForToken,
 } from "./accounts.ts";
-import { users } from "./schema.ts";
-import { authSessions } from "./schema.ts";
+import { authSessions, users } from "./schema.ts";
 import { MIN_PASSWORD_CHARS, normaliseEmail } from "../accountsText.ts";
 import { verifyPassword } from "../password.ts";
 

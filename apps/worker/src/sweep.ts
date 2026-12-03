@@ -1,6 +1,8 @@
 import { sql } from "drizzle-orm";
 import { QUEUES } from "@digestor/core";
-import { failAnalysisVersion, getRunningAnalysis, refundIfFailedEarly, settlePreview, type Db, type Stage } from "@digestor/core/server";
+import {
+  failAnalysisVersion, getRunningAnalysis, refundIfFailedEarly, refundOrphanVideoCharges, settlePreview, type Db, type Stage,
+} from "@digestor/core/server";
 
 /** pg-boss queue for the stale-session sweep (scheduled every 15 minutes in main.ts). */
 export const SWEEP_QUEUE = "session.sweep";
@@ -10,8 +12,13 @@ export const SWEEP_MESSAGE = "Processing stopped unexpectedly. Please start over
 /** Written to a stuck job row's error field (R32); the row's own retry path ("Try again", export again) works after it. */
 export const STUCK_MESSAGE = "This took too long and was stopped. Please try again.";
 
-/** Stages where a worker job is expected to be running (`awaiting_context` is a human pause, not one of them). */
+/**
+ * Stages where a worker job is expected to be running (`awaiting_context` is a human pause, not one of them). `uploaded`
+ * is one: its `session.start` job is sent right after the row is written, so a row left there with no live job never
+ * starts (and would hold a `max_concurrent` slot for good).
+ */
 const IN_PROGRESS = [
+  "uploaded",
   "downloading",
   "preparing",
   "transcribing",
@@ -47,49 +54,71 @@ const hasLiveJobFor = (queue: string, match: Record<string, string>) => sql`exis
  * Closes the gap where a job dies on its last attempt without its handler finishing (hard crash, OOM, reboot):
  * - a session in a processing stage, untouched for `staleMinutes`, with no live job → `failed`;
  * - a `running` analysis version older than `staleMinutes` whose session has no live job (or was just failed) → `failed`.
- * A session failed in a stage before transcription (`EARLY_FAIL_STAGES`) gets its video charge back in full.
+ * A session failed in a stage before transcription (`EARLY_FAIL_STAGES`) gets its video charge back in full, in the same
+ * transaction as the failure: a refund that throws rolls the failure back too, so the next sweep tries both again.
  * Returns the ids of the sessions marked failed.
  */
 export async function sweepStaleSessions(db: Db, now: Date = new Date(), staleMinutes = 120): Promise<string[]> {
-  const cutoff = new Date(now.getTime() - staleMinutes * 60_000);
+  const cutoff = new Date(now.getTime() - staleMinutes * 60_000).toISOString();
   const stages = sql.join(IN_PROGRESS.map((s) => sql`${s}`), sql`, `);
 
-  // `prev` is the row as it was (a self-join reads the pre-update stage): the stage the session failed in.
-  const failed = await db.execute<{ id: string; stage: Stage }>(sql`
-    update sessions s
-    set stage = 'failed', error = ${SWEEP_MESSAGE}, updated_at = now()
-    from sessions prev
-    where prev.id = s.id
-      and s.stage in (${stages})
-      and s.updated_at < ${cutoff.toISOString()}::timestamptz
+  const candidates = await db.execute<{ id: string; stage: Stage }>(sql`
+    select s.id, s.stage from sessions s
+    where s.stage in (${stages})
+      and s.updated_at < ${cutoff}::timestamptz
       and not ${hasLiveJob(sql.raw("s.id"))}
-    returning s.id, prev.stage
   `);
-  const ids = failed.rows.map((r) => r.id);
 
+  const ids: string[] = [];
   const refundErrors: unknown[] = [];
-  for (const { id, stage } of failed.rows) {
+  for (const { id, stage } of candidates.rows) {
+    let failedNow = false;
+    try {
+      failedNow = await db.transaction(async (tx) => {
+        // Compare-and-set on the stage read above: a session that moved on (or got a job) meanwhile is left alone.
+        const res = await tx.execute(sql`
+          update sessions s set stage = 'failed', error = ${SWEEP_MESSAGE}, updated_at = now()
+          where s.id = ${id}
+            and s.stage = ${stage}
+            and s.updated_at < ${cutoff}::timestamptz
+            and not ${hasLiveJob(sql.raw("s.id"))}
+          returning s.id
+        `);
+        if (res.rows.length === 0) return false;
+        // Stuck before transcription (nothing paid ran): the video's charge comes back in full, with the failure.
+        await refundIfFailedEarly(tx as unknown as Db, id, stage);
+        return true;
+      });
+    } catch (err) {
+      console.error(`sweep: could not fail session ${id} with its refund; the next sweep tries again`, err);
+      refundErrors.push(err);
+      continue;
+    }
+    if (!failedNow) continue;
+    ids.push(id);
     const running = await getRunningAnalysis(db, id);
     if (running) await failAnalysisVersion(db, running.id);
-    // Stuck before transcription (nothing paid ran): the video's charge comes back in full.
-    try {
-      await refundIfFailedEarly(db, id, stage);
-    } catch (err) {
-      console.error(`sweep: could not refund the video charge of session ${id}; the admin adjusts it`, err);
-      refundErrors.push(err);
-    }
   }
 
   const stale = await db.execute<{ id: string }>(sql`
     select v.id from analysis_versions v
     where v.status = 'running'
-      and v.created_at < ${cutoff.toISOString()}::timestamptz
+      and v.created_at < ${cutoff}::timestamptz
       and not ${hasLiveJob(sql.raw("v.session_id"))}
   `);
   for (const v of stale.rows) await failAnalysisVersion(db, v.id);
 
-  if (refundErrors.length > 0) throw new AggregateError(refundErrors, "session.sweep: a refund failed (see the log)");
+  if (refundErrors.length > 0) throw new AggregateError(refundErrors, "session.sweep: a session could not be failed with its refund (see the log)");
   return ids;
+}
+
+/**
+ * New-video charges whose session row never appeared (the start died between the charge and the row) are given back
+ * once they are older than `IN_FLIGHT_HOURS`, so they stop holding the user's credit; `refundOrphanVideoCharges` is
+ * idempotent (key `refund:<chargeId>`, never beyond the charge). Returns how many were refunded.
+ */
+export function sweepOrphanCharges(db: Db, now: Date = new Date()): Promise<number> {
+  return refundOrphanVideoCharges(db, now);
 }
 
 /**

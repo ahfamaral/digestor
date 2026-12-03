@@ -62,7 +62,7 @@ import {
 import { embedMonitor, searchRecordMeaning, warmRecordIndexes } from "./monitor/embedRecords.js";
 import { DEFAULT_HTTP_PORT, startHttpServer } from "./http.js";
 import { fetchCaptions } from "./youtube/captions.js";
-import { SWEEP_CRON, SWEEP_QUEUE, sweepStaleJobRows, sweepStaleSessions } from "./sweep.js";
+import { SWEEP_CRON, SWEEP_QUEUE, sweepOrphanCharges, sweepStaleJobRows, sweepStaleSessions } from "./sweep.js";
 import { downloadYouTube } from "./youtube/ytdlp.js";
 
 /** Postgres schema of Ask's LangGraph checkpointer (created by migration 0026; `setup()` adds its tables). */
@@ -181,10 +181,28 @@ async function main() {
     await runDailyCleanup({ db, storage, chroma }, videoRetentionDays());
   });
   await boss.work(SWEEP_QUEUE, { batchSize: 1 }, async () => {
-    const ids = await sweepStaleSessions(db);
-    if (ids.length > 0) console.log(`sweep: marked ${ids.length} stale session(s) failed`);
-    const rows = await sweepStaleJobRows(db);
-    if (Object.values(rows).some((n) => n > 0)) console.log("sweep: marked stuck job rows failed", rows);
+    // Each part runs even when an earlier one throws; the first error then fails the job (it retries).
+    const errors: unknown[] = [];
+    const part = async (run: () => Promise<void>) => {
+      try {
+        await run();
+      } catch (err) {
+        errors.push(err);
+      }
+    };
+    await part(async () => {
+      const ids = await sweepStaleSessions(db);
+      if (ids.length > 0) console.log(`sweep: marked ${ids.length} stale session(s) failed`);
+    });
+    await part(async () => {
+      const rows = await sweepStaleJobRows(db);
+      if (Object.values(rows).some((n) => n > 0)) console.log("sweep: marked stuck job rows failed", rows);
+    });
+    await part(async () => {
+      const n = await sweepOrphanCharges(db);
+      if (n > 0) console.log(`sweep: gave back ${n} new-video charge(s) whose session never started`);
+    });
+    if (errors.length > 0) throw errors[0];
   });
 
   await boss.work(RECORDS_RETRY_QUEUE, { batchSize: 1 }, async () => {

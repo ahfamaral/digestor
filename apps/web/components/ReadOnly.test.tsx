@@ -13,6 +13,7 @@ import { PrepareList, type PrepareClipData } from "./Prepare/PrepareList";
 import { ExportList, type ExportClipData } from "./ExportList";
 import { AskDrawer } from "./Ask/AskDrawer";
 import { SpeakerName } from "./Names/SpeakerName";
+import { DocActions } from "./Briefing/DocActions";
 
 const DEMO: ReadOnlyState = readOnlyFor({ status: "approved" }, "viewer");
 const DEMO_TEXT = "This is a demo video. You can look around but not change it.";
@@ -39,6 +40,24 @@ describe("readOnlyFor", () => {
       return <>{JSON.stringify(useReadOnly())}</>;
     }
     expect(renderToStaticMarkup(<Probe />)).toBe(JSON.stringify(NOT_READ_ONLY).replaceAll('"', "&quot;"));
+  });
+});
+
+describe("Briefing document actions", () => {
+  const tr = { readIn: "", current: undefined, translated: null, lang: undefined, pick: () => {}, retry: () => {} };
+  const doc = <DocActions title="T" durationMs={60_000} language="en" briefing={null} topics={[]} moments={[]} tr={tr} />;
+  it("the owner can copy, download the .md and share", () => {
+    const html = renderToStaticMarkup(doc);
+    for (const label of ["Copy text", "Download .md", "Share link"]) expect(buttonsWith(html, label)).toHaveLength(1);
+  });
+  it("a demo viewer can copy the text and the link but not download the .md", () => {
+    const html = within(DEMO, doc);
+    expect(buttonsWith(html, "Copy text")).toHaveLength(1);
+    expect(buttonsWith(html, "Share link")).toHaveLength(1);
+    expect(buttonsWith(html, "Download .md")).toHaveLength(0);
+  });
+  it("an owner whose account isn't approved keeps the .md download (their own session)", () => {
+    expect(buttonsWith(within(readOnlyFor({ status: "pending" }, "owner"), doc), "Download .md")).toHaveLength(1);
   });
 });
 

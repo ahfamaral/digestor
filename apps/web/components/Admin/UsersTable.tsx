@@ -26,7 +26,7 @@ const usd = (n: number) => `$${n.toFixed(2)}`;
 const STATE = { approved: "admin.stateApproved", pending: "admin.statePending", suspended: "admin.stateSuspended" } as const;
 const OUTLINE = "outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
-/** "Waiting for approval" (Approve opens the credit dialog) and "Users" (one card each: state, credit, limits, actions). */
+/** "Waiting for approval" (Approve opens the credit dialog) and "Users" (one card each: state, credit, registered date, limits, actions). */
 export function UsersTable({ users, meId }: { users: AdminUser[]; meId: string }) {
   const waiting = users.filter((u) => u.status === "pending");
   const others = users.filter((u) => u.status !== "pending");
@@ -112,6 +112,7 @@ function UserCard({ user, isMe }: { user: AdminUser; isMe: boolean }) {
         {user.role === "admin" ? t("admin.creditLine", { granted: usd(user.grantedUsd), spent: usd(user.chargedUsd), left: "∞" }) : t("admin.creditLine", { granted: usd(user.grantedUsd), spent: usd(user.chargedUsd), left: usd(user.balanceUsd) })}
         {" · "}{t("admin.recorded", { amount: usd(user.recordedAnalysisUsd) })}
       </p>
+      <p className="mt-0.5 text-muted-foreground">{t("admin.registered", { date: user.createdAt.slice(0, 10) })}</p>
       <details className="mt-3">
         <summary className={`inline-flex h-8 items-center rounded-lg px-2 font-medium hover:bg-hover ${OUTLINE}`}>{t("admin.manage")}</summary>
         <div className="mt-3 flex flex-col gap-5">

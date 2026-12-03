@@ -31,7 +31,9 @@ const MESSAGES: Record<Exclude<SetLoginResult, "ok">, string> = {
   no_user: "The owner account doesn't exist yet. Run the migrations first (0040).",
 };
 
-const { db, close } = createDb(process.env.DATABASE_URL!);
+const databaseUrl = process.env.DATABASE_URL;
+if (!databaseUrl) fail("Set DATABASE_URL to the database to change (the worker container has it; run this script there).");
+const { db, close } = createDb(databaseUrl);
 let result: SetLoginResult;
 try {
   result = await setUserLogin(db, ADMIN_ID, { email, password });

@@ -30,8 +30,12 @@ const NEW_VIDEO_ACTIONS: CreditAction[] = ["upload", "youtube", "clip_speech"];
  * How long a new video's charge may wait for its session row (an upload streams before the row is written). Older
  * charges without a row are orphans (a session deleted before it settled) and stop counting, so they can't block a user.
  */
-const IN_FLIGHT_HOURS = 6;
-const PROCESSING_EXCLUDED: Stage[] = ["ready", "failed", "awaiting_context"];
+export const IN_FLIGHT_HOURS = 6;
+/**
+ * The one rule for "a video processing" (the per-user `max_concurrent` limit): a session in any stage before `ready`,
+ * leaving out `failed` and `awaiting_context` (waiting for the journalist doesn't block a new video).
+ */
+export const PROCESSING_EXCLUDED: Stage[] = ["ready", "failed", "awaiting_context"];
 
 const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
 
@@ -259,6 +263,44 @@ export async function settleReservation(db: Db, sessionId: string, actualUsd: nu
  */
 export function refundReservation(db: Db, sessionId: string, note: string): Promise<void> {
   return reservationGiveBack(db, sessionId, NEW_VIDEO_ACTIONS, `fullrefund:${sessionId}`, note, (reserved) => reserved);
+}
+
+/** The refund note of a new video's charge whose session row never appeared (see `refundOrphanVideoCharges`). */
+const ORPHAN_NOTE = "The video never started";
+
+/**
+ * Give back new-video charges (`upload`, `youtube`, `clip_speech`) older than `IN_FLIGHT_HOURS` whose session row
+ * doesn't exist and that aren't fully refunded: a start that died between the charge and the row (a crash while an
+ * upload streamed, a failed clean-up). Nothing paid ran for them, since only a session row is ever processed. A charge
+ * already settled (`settle:<sessionId>`) is left alone: its video was processed. Each goes through `refundCharge` (key
+ * `refund:<chargeId>`, topped up, never beyond the charge), so a second run changes nothing. Run by the worker's sweep.
+ * Returns how many charges were refunded; a failing one is logged and the rest still run, then the first error throws.
+ */
+export async function refundOrphanVideoCharges(db: Db, now: Date = new Date()): Promise<number> {
+  const before = new Date(now.getTime() - IN_FLIGHT_HOURS * 3_600_000).toISOString();
+  const res = await db.execute<{ id: string }>(sql`
+    select c.id from ${creditEntries} c
+    where c.kind = 'charge'
+      and c.action in (${sql.join(NEW_VIDEO_ACTIONS.map((x) => sql`${x}`), sql`, `)})
+      and c.session_id is not null
+      and c.created_at < ${before}::timestamptz
+      and not exists (select 1 from ${sessions} s where s.id = c.session_id)
+      and not exists (select 1 from ${creditEntries} m where m.key = 'settle:' || c.session_id::text)
+      and coalesce((select sum(r.amount_usd) from ${creditEntries} r where r.kind = 'refund' and r.ref = c.id::text), 0) < -c.amount_usd
+    order by c.created_at`);
+  let refunded = 0;
+  const errors: unknown[] = [];
+  for (const { id } of res.rows) {
+    try {
+      await refundCharge(db, id, ORPHAN_NOTE);
+      refunded++;
+    } catch (err) {
+      console.error(`refundOrphanVideoCharges: could not refund charge ${id}; the admin adjusts it`, err);
+      errors.push(err);
+    }
+  }
+  if (errors.length > 0) throw new AggregateError(errors, "refundOrphanVideoCharges: a refund failed (see the log)");
+  return refunded;
 }
 
 /** The refund note of a video that failed before anything paid ran. */

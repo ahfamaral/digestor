@@ -90,19 +90,34 @@ describe("register and login", () => {
     expect((await log("owner@localhost", "anything at all")).status).toBe(401);
   });
 
-  it("blocks the sixth wrong attempt, even with the right password, and clears on success", async () => {
+  it("blocks the sixth attempt from the same address, even with the right password, and clears on success", async () => {
     const e = email("carl");
     await reg(e);
     for (let i = 0; i < 5; i++) expect((await log(e, "wrong password!", "7.7.7.7")).status).toBe(401);
     const blocked = await log(e, "correct horse", "7.7.7.7");
     expect(blocked.status).toBe(429);
     expect(await blocked.json()).toEqual({ error: "Too many attempts. Try again in a few minutes." });
-    // the email key is blocked from any address too
-    expect((await log(e, "correct horse", "6.6.6.6")).status).toBe(429);
+    // from another address, the throttled email key refuses a wrong password but lets the right one through
+    const wrongElsewhere = await log(e, "wrong password!", "6.6.6.6");
+    expect(wrongElsewhere.status).toBe(429);
+    expect(await wrongElsewhere.json()).toEqual({ error: "Too many attempts. Try again in a few minutes." });
     resetLoginThrottleForTests();
     for (let i = 0; i < 4; i++) await log(e, "wrong password!", "5.5.5.5");
     expect((await log(e, "correct horse", "5.5.5.5")).status).toBe(200);
     for (let i = 0; i < 4; i++) expect((await log(e, "wrong password!", "5.5.5.5")).status).toBe(401);
+  });
+
+  it("five wrong tries from other addresses never lock the account's owner out (admin included)", async () => {
+    const e = email("ada");
+    await reg(e);
+    for (let i = 0; i < 5; i++) expect((await log(e, "wrong password!", `10.0.0.${i}`)).status).toBe(401);
+    // the email key is now throttled: a wrong password from a fresh address is refused as throttled ...
+    expect((await log(e, "wrong password!", "10.0.1.1")).status).toBe(429);
+    // ... but the right password from the owner's own address signs in, and clears the email key
+    const res = await log(e, "correct horse", "10.0.2.2");
+    expect(res.status).toBe(200);
+    expect(tokenOf(res)).toBeTruthy();
+    expect((await log(e, "wrong password!", "10.0.3.3")).status).toBe(401);
   });
 
   it("limits registrations per address", async () => {
