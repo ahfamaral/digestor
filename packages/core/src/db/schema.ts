@@ -1,5 +1,5 @@
 import {
-  type AnyPgColumn, boolean, check, customType, date, doublePrecision, index, integer, jsonb, pgTable, primaryKey, real, serial, text, timestamp, unique, uniqueIndex, uuid,
+  type AnyPgColumn, boolean, check, customType, date, doublePrecision, index, integer, jsonb, numeric, pgTable, primaryKey, real, serial, text, timestamp, unique, uniqueIndex, uuid,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import type { AttributionEvidence, AttributionSource, AttributionStatus } from "../attribution.ts";
@@ -46,6 +46,8 @@ export const sessions = pgTable("sessions", {
   ownerId: text("owner_id").notNull().default("owner"),
   hasVideo: boolean("has_video").notNull().default(true),
   audioOnlyAck: boolean("audio_only_ack").notNull().default(false),
+  /** Visible to everyone with the link (public accounts); false = the owner only. */
+  isPublic: boolean("is_public").notNull().default(false),
   videoDeletedAt: timestamp("video_deleted_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -783,3 +785,50 @@ export const parlBlocParties = pgTable(
   },
   (t) => [primaryKey({ columns: [t.blocId, t.party] })],
 );
+
+export type UserRole = "admin" | "user";
+export type UserStatus = "pending" | "approved" | "suspended";
+export type CreditKind = "grant" | "charge" | "refund" | "adjust";
+
+/** Accounts. `owner` is the first admin (created by migration 0040, no password until one is set). */
+export const users = pgTable("users", {
+  id: text("id").primaryKey(),
+  email: text("email").notNull().unique(),
+  passwordHash: text("password_hash").notNull(),
+  role: text("role").$type<UserRole>().notNull().default("user"),
+  status: text("status").$type<UserStatus>().notNull().default("pending"),
+  maxVideoMinutes: integer("max_video_minutes").notNull().default(120),
+  maxUploadMb: integer("max_upload_mb").notNull().default(2048),
+  maxConcurrent: integer("max_concurrent").notNull().default(1),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
+  approvedBy: text("approved_by"),
+});
+
+/** Sign-in sessions: only the sha256 of the cookie token is stored. */
+export const authSessions = pgTable("auth_sessions", {
+  tokenHash: text("token_hash").primaryKey(),
+  userId: text("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Credit ledger (US$): grants add, charges subtract. `sessionId` has no foreign key so entries outlive the video. */
+export const creditEntries = pgTable("credit_entries", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  userId: text("user_id")
+    .notNull()
+    .references(() => users.id),
+  amountUsd: numeric("amount_usd", { precision: 12, scale: 6 }).notNull(),
+  kind: text("kind").$type<CreditKind>().notNull(),
+  action: text("action"),
+  sessionId: uuid("session_id"),
+  ref: text("ref"),
+  key: text("key").unique(),
+  note: text("note"),
+  createdBy: text("created_by"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});

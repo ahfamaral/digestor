@@ -281,6 +281,13 @@
       "when": 1795450954079,
       "tag": "0039_clip_audio",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1796154158971,
+      "tag": "0040_accounts",
+      "breakpoints": true
     }
   ]
 }
