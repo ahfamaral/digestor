@@ -216,7 +216,7 @@ describe("spending matrix", () => {
     });
   }
 
-  it("signed out: every paid route answers 401 'Please sign in.' itself (the monitor clip and upload skip middleware)", async () => {
+  it("signed out: every paid route answers 401 'Please sign in.' itself (the monitor clip and upload skip the proxy)", async () => {
     setUserForTests(null);
     for (const row of ROWS) {
       const res = await row.run(seeds.funded);

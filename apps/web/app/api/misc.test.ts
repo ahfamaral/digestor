@@ -1,5 +1,5 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { JOB_OPTIONS, OWNER_ID, QUEUES, VIDEO_REMOVED } from "@digestor/core";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { JOB_OPTIONS, OWNER_ID, QUEUES } from "@digestor/core";
 import {
   createClip, createToolApproval, getAskAction, updateClip,
   completeAnalysisVersion, getRunningAnalysis, listAnalysisVersions, createAskAction, getAskMessage, listAskMessages, listProblemReports, listSelections, saveTranslation,
@@ -19,7 +19,10 @@ beforeAll(() => {
   h = createHarness();
 });
 afterAll(() => h.cleanup());
-afterEach(() => h.send.mockReset().mockImplementation(async () => "job-id"));
+afterEach(() => {
+  h.send.mockReset().mockImplementation(async () => "job-id");
+  vi.unstubAllEnvs();
+});
 
 const ctx = (id: string) => ({ params: Promise.resolve({ id }) });
 const req = (body: unknown, method = "POST") => new Request("http://localhost/x", { method, body: JSON.stringify(body) });
@@ -290,13 +293,14 @@ describe("POST /api/ask-actions/[id] (tool_approval)", () => {
     expect((await postAction(req({ decision: "approve" }), ctx(bulk.id))).status).toBe(400);
   });
 
-  it("approve once the video was removed answers the friendly VIDEO_REMOVED line, not a 500; reject still ends the answer", async () => {
+  it("approve once the video was removed answers the friendly videoRemovedMessage sentence, not a 500; reject still ends the answer", async () => {
+    vi.stubEnv("VIDEO_RETENTION_DAYS", "7");
     const { sessionId, action } = await approvalFor();
     await updateSession(h.db, sessionId, { videoDeletedAt: new Date() });
     for (const body of [{ decision: "approve" }, { decision: "edit", edits: [{ id: "c1", args: { start: "00:00:12", end: "00:00:41", title: "x" } }] }]) {
       const res = await postAction(req(body), ctx(action.id));
       expect(res.status).toBe(409);
-      expect(await res.json()).toEqual({ error: VIDEO_REMOVED });
+      expect(await res.json()).toEqual({ error: "The video was removed after 7 days. Re-upload it to make new clips." });
     }
     expect((await getAskAction(h.db, action.id))?.status).toBe("pending");
     expect(h.send).not.toHaveBeenCalled();

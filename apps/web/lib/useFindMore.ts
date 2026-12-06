@@ -6,6 +6,7 @@ import type { FocusChoice } from "@/components/Briefing/Controls";
 import type { BriefingFilters, MomentView } from "./briefingFilters";
 import { errorMessage } from "./http";
 import { startRefreshLoop } from "./refreshLoop";
+import { creditChanged } from "./creditEvents";
 import { t } from "./i18n";
 
 /** Where a "Find more" run stands for the focused person; "none" = never asked. */
@@ -89,6 +90,7 @@ export function useFindMore({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ personId }),
       });
+      if (res.ok) creditChanged();
       if (res.ok || res.status === 409) return; // 409: one is already running; the poll follows it
       const error = await errorMessage(res, t("briefing.findMoreFailed"));
       setFindMore((all) => ({ ...all, [personId]: { status: "failed", momentCount: 0, error } }));

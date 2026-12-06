@@ -8,6 +8,8 @@ import { getMoment, getTranscript, listClips, listSelections, listTracks } from 
 import { AppBar } from "@/components/AppBar";
 import { ExportList, type ExportClipData } from "@/components/ExportList";
 import { ReadOnlyProvider } from "@/components/ReadOnly";
+import { RetentionDaysProvider } from "@/components/RetentionDays";
+import { retentionDays } from "@/lib/env";
 import { exportRows } from "@/lib/exportRows";
 import { approvalDismissed } from "@/lib/prepareData";
 import { isUuid } from "@/lib/ids";
@@ -75,14 +77,16 @@ async function ExportScreen({ params }: { params: Promise<{ id: string }> }) {
 
   return (
     <ReadOnlyProvider value={readOnly}>
-      <ExportList
-        session={{ id: session.id, title: session.title, language: session.language, videoRemoved: session.videoDeletedAt !== null, sensitive, hasVideo: session.hasVideo }}
-        names={names}
-        whoRows={whosWhoRows(names, words)}
-        unconfirmed={unconfirmed}
-        profile={profile}
-        clips={data}
-      />
+      <RetentionDaysProvider value={retentionDays()}>
+        <ExportList
+          session={{ id: session.id, title: session.title, language: session.language, videoRemoved: session.videoDeletedAt !== null, sensitive, hasVideo: session.hasVideo }}
+          names={names}
+          whoRows={whosWhoRows(names, words)}
+          unconfirmed={unconfirmed}
+          profile={profile}
+          clips={data}
+        />
+      </RetentionDaysProvider>
     </ReadOnlyProvider>
   );
 }

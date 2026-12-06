@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Busy } from "@/components/ui/spinner";
 import { errorMessage } from "@/lib/http";
+import { creditChanged } from "@/lib/creditEvents";
 import { t } from "@/lib/i18n";
 
 /**
@@ -116,6 +117,7 @@ function ReanalyzeDialog({
         body: JSON.stringify({ profile }),
       });
       if (!res.ok) throw new Error(await errorMessage(res, t("preview.errorGeneric")));
+      creditChanged();
       close();
       onStarted();
     } catch (err) {

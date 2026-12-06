@@ -29,7 +29,7 @@ async function createOrRetry(db: Db, clipId: string, language: string, rebuild: 
 
 /**
  * POST /api/clips/[id]/tracks — `{ language, rebuild? }`: starts a subtitle track (one per clip and language), or rebuilds a
- * failed or outdated one (with `rebuild`, a ready one too). 409 `VIDEO_REMOVED` once the session's video is removed (R30).
+ * failed or outdated one (with `rebuild`, a ready one too). 409 `videoRemoved()` once the session's video is removed (R30).
  * A translated draft is paid (by the clip's length); a draft in the video's own language is free and never charged.
  */
 export async function POST(request: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> {

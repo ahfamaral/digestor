@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { SignOutButton } from "@/components/SignOutButton";
+import { readMe, watchCredit } from "@/lib/creditEvents";
 import { t } from "@/lib/i18n";
 
 type Me = { email: string; role: string; creditUsd: number | null; pendingUsers?: number };
@@ -15,7 +16,8 @@ export function closesMenu(e: { type: string; key?: string }, inside: boolean): 
 
 /**
  * The signed-in user's email, their credit (not for admins, who have no limit) and Sign out. A client component that asks
- * `/api/me`, so the app bar stays usable from client components; nothing shows when signed out.
+ * `/api/me` (again on every `creditChanged()`), so the app bar stays usable from client components; nothing shows when
+ * signed out.
  */
 export function AccountMenu() {
   const [me, setMe] = useState<Me | null>(null);
@@ -37,16 +39,11 @@ export function AccountMenu() {
       document.removeEventListener("pointerdown", onEvent);
     };
   }, [menuOpen]);
-  useEffect(() => {
-    let live = true;
-    fetch("/api/me")
-      .then((res) => (res.ok ? (res.json() as Promise<Me>) : null))
-      .then((body) => live && setMe(body))
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, []);
+  // Read on mount and again after each paid action (`creditChanged()`), so the credit isn't stale until a reload. A
+  // refusal on a later read keeps what is shown.
+  useEffect(() => watchCredit(() => readMe<Me>(), (body) => {
+    if (body) setMe(body);
+  }), []);
   if (!me) return null;
   const credit = me.creditUsd !== null ? t("account.credit", { amount: `$${me.creditUsd.toFixed(2)}` }) : null;
   const admin = me.role === "admin" && (

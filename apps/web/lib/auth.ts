@@ -1,8 +1,8 @@
-// Edge-safe (no Node APIs): imported by middleware.ts as well as Node route handlers.
+// Edge-safe (no Node APIs): imported by proxy.ts as well as Node route handlers.
 export const SESSION_COOKIE = "digestor_session";
 export const AUTH_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 
-/** A cookie value shaped like our token (32 random bytes, base64url). The middleware checks only this; the database decides. */
+/** A cookie value shaped like our token (32 random bytes, base64url). The proxy checks only this; the database decides. */
 export function looksLikeToken(value: string | undefined): boolean {
   return typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
 }

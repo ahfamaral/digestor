@@ -11,10 +11,10 @@ function isOpen(pathname: string): boolean {
 }
 
 /**
- * Sign-in gate: edge-safe, so it only checks that the cookie looks like a token; the database (`getCurrentUser`) decides in
- * the pages and routes. Pages redirect to /login, API routes answer 401.
+ * Sign-in gate (Next 16's `proxy`, formerly `middleware`): it only checks that the cookie looks like a token; the database
+ * (`getCurrentUser`) decides in the pages and routes. Pages redirect to /login, API routes answer 401.
  */
-export async function middleware(req: NextRequest): Promise<NextResponse> {
+export async function proxy(req: NextRequest): Promise<NextResponse> {
   const { pathname } = req.nextUrl;
   if (isOpen(pathname)) return NextResponse.next();
   if (looksLikeToken(req.cookies.get(SESSION_COOKIE)?.value)) return NextResponse.next();
@@ -23,7 +23,7 @@ export async function middleware(req: NextRequest): Promise<NextResponse> {
 }
 
 export const config = {
-  // Exactly `api/sessions/upload` (anchored with `$`) is excluded on purpose: when middleware runs, Next buffers the request body in memory
-  // (and truncates it past 10 MB), which would break streamed multi-GB uploads. That route calls `requireUser` itself.
+  // Exactly `api/sessions/upload` (anchored with `$`) is excluded on purpose: when the proxy runs, Next buffers the request body in memory
+  // (and truncates it past 10 MB, `proxyClientMaxBodySize`), which would break streamed multi-GB uploads. That route calls `requireUser` itself.
   matcher: ["/((?!_next/static|_next/image|favicon.ico|api/sessions/upload$).*)"],
 };

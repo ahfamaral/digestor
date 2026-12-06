@@ -3,10 +3,17 @@
  * and a password, so the owner can sign in. Run once per environment, and again to change the email or password: it
  * signs the owner out everywhere. Nothing else changes (role, status, limits, sessions).
  *
- *   read -rs ADMIN_PASSWORD && export ADMIN_PASSWORD   # at least 10 characters; never on the command line
- *   docker compose exec -e ADMIN_PASSWORD worker pnpm --filter @digestor/worker exec tsx scripts/create-admin.ts you@example.com
+ * In the server's own terminal, one command per line, each kept on one line:
  *
- * The password is read from `ADMIN_PASSWORD` only and never printed.
+ *   read -rs ADMIN_PASSWORD && export ADMIN_PASSWORD     # at least 10 characters, typed at this prompt only
+ *   echo ${#ADMIN_PASSWORD}                              # its length only (0 = not read)
+ *   docker compose exec -e ADMIN_PASSWORD="$ADMIN_PASSWORD" -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 worker pnpm --filter @digestor/worker exec tsx scripts/create-admin.ts you@example.com
+ *   unset ADMIN_PASSWORD
+ *
+ * `COREPACK_ENABLE_DOWNLOAD_PROMPT=0`: the prod image has no pnpm, and Corepack would ask before downloading it. The
+ * expanded password is briefly visible in the host's process list while the command runs (fine on a single-user VPS).
+ * Never type the password inside a command: it lands in the shell history (if it does, `history -c` in that shell and
+ * choose another password). The password is read from `ADMIN_PASSWORD` only and never printed.
  */
 import { MIN_PASSWORD_CHARS, normaliseEmail } from "@digestor/core";
 import { createDb, setUserLogin, type SetLoginResult } from "@digestor/core/server";

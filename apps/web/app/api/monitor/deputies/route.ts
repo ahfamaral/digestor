@@ -7,7 +7,7 @@ const SHOWN = 8;
 
 /**
  * GET /api/monitor/deputies?q= — the deputy combobox's suggestions: up to 8 deputies whose name contains the query
- * (2+ letters after cleaning), and `more` when there are others. Behind the password gate (middleware, 401 JSON).
+ * (2+ letters after cleaning), and `more` when there are others. Behind the sign-in gate (proxy.ts, 401 JSON).
  */
 export async function GET(request: Request): Promise<Response> {
   const q = cleanQuery(new URL(request.url).searchParams.get("q") ?? "");

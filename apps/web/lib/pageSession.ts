@@ -6,7 +6,7 @@ import { readOnlyFor, type ReadOnlyState } from "@/lib/readOnly";
 import { getServer } from "@/lib/server";
 
 /**
- * The signed-in user and a session they may read, for a server page: no user goes to the sign-in page (the middleware
+ * The signed-in user and a session they may read, for a server page: no user goes to the sign-in page (the proxy
  * already does; this is the backstop), a missing or private-of-someone-else session is a 404, and so is a public one
  * that isn't ready yet for anyone but its owner (processing and the context check are the owner's screens).
  * `readOnly` is what the screens' `ReadOnlyProvider` gets.

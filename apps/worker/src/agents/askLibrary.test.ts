@@ -167,6 +167,7 @@ describe("runLibraryAsk", () => {
     const stored = await getLibraryAskMessage(db, msg.id);
     expect(stored).toMatchObject({ status: "done", text: "None of your videos can be searched right now (search works for 14 days after upload).", sources: null });
     expect(noIndexedReply(14)).toBe(stored?.text);
+    expect(noIndexedReply(7)).toBe("None of your videos can be searched right now (search works for 7 days after upload).");
     expect(router.calls).toHaveLength(0);
     expect(llm.calls).toHaveLength(0);
     expect(searches).toHaveLength(0);

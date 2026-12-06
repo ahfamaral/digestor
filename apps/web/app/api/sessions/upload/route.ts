@@ -22,7 +22,7 @@ import { newVideoPrecheck, tooLargeText, uploadLimit, withCharge } from "@/lib/s
  * lock as the charge; anything that stops the start gives it back.
  */
 export async function PUT(req: Request): Promise<Response> {
-  // Excluded from middleware.ts (Next would buffer the body), so the sign-in is checked here.
+  // Excluded from proxy.ts (Next would buffer the body), so the sign-in is checked here.
   const who = await requireUser(req);
   if ("error" in who) return who.error;
 

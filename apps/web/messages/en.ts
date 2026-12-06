@@ -1,5 +1,5 @@
 import {
-  AUDIO_ONLY_CHECKBOX, AUDIO_ONLY_WARNING, GRANULARITY, HIGHLIGHT_TYPES, PROFILES, UPLOAD_UNSUPPORTED, VIDEO_REMOVED, type Granularity,
+  AUDIO_ONLY_CHECKBOX, AUDIO_ONLY_WARNING, GRANULARITY, HIGHLIGHT_TYPES, PROFILES, UPLOAD_UNSUPPORTED, type Granularity,
   type HighlightTypeId, type ProfileId,
 } from "@digestor/core";
 
@@ -699,7 +699,8 @@ export const en = {
     rerunReason: "Re-run: {reason}",
     running: "Re-analysing… the current results stay until it finishes.",
     rerunFailed: "The re-analysis didn't finish. The previous results are still shown.",
-    videoRemoved: VIDEO_REMOVED,
+    // core `videoRemovedMessage(days)`, the API's 409 sentence (i18n.test keeps them equal); `{days}`: VIDEO_RETENTION_DAYS.
+    videoRemoved: "The video was removed after {days} days. Re-upload it to make new clips.",
     sensitive: "People in this video may need protection. Check before publishing.",
     timeline: "Session timeline",
     timelineNamed: "{n} · {title} · {time}",

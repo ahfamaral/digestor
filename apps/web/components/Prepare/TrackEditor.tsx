@@ -19,6 +19,7 @@ import { SubtitleOverlay } from "./SubtitleOverlay";
 import { Waveform } from "@/components/Waveform";
 import { cn } from "@/lib/utils";
 import { t } from "@/lib/i18n";
+import { VideoRemovedText } from "@/components/RetentionDays";
 import { Busy } from "@/components/ui/spinner";
 
 export interface TrackEditorProps {
@@ -229,7 +230,7 @@ export function TrackEditor({
           <DialogDescription>{t("prepare.editorDescription")}</DialogDescription>
         </DialogHeader>
         {videoRemoved ? (
-          <p className="rounded-lg bg-stone-900 px-4 py-6 text-center text-xs text-stone-300">{t("preview.videoRemoved")}</p>
+          <p className="rounded-lg bg-stone-900 px-4 py-6 text-center text-xs text-stone-300"><VideoRemovedText /></p>
         ) : (
           <div className="grid shrink-0 grid-cols-1 gap-2">
             <div className="flex justify-center">

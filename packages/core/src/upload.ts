@@ -12,11 +12,23 @@ export const isUploadExtension = (ext: string): boolean => isAudioExtension(ext)
 /** A video longer than its owner's limit (`users.max_video_minutes`): the worker fails it and refunds its reservation. */
 export const overLimitMessage = (minutes: number): string => `This video is longer than your limit of ${minutes} minutes.`;
 
+/** `VIDEO_RETENTION_DAYS` when unset or invalid. */
+export const DEFAULT_VIDEO_RETENTION_DAYS = 14;
+
 /**
- * Shown wherever a clip would need the source video after retention removed it (API 409s, disabled Play). The copy
- * assumes the default `VIDEO_RETENTION_DAYS` (14); change it with that setting.
+ * `VIDEO_RETENTION_DAYS` (default 14): invalid or non-positive values fall back to the default. The one parser for the
+ * worker's clean-up and the web's copy, so the days a message names are the days the clean-up uses.
  */
-export const VIDEO_REMOVED = "The video was removed after 14 days. Re-upload it to make new clips.";
+export function retentionDaysFrom(raw: string | undefined): number {
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_VIDEO_RETENTION_DAYS;
+}
+
+/**
+ * Shown wherever a clip would need the source video after retention removed it (API 409s, disabled Play), naming the
+ * configured `VIDEO_RETENTION_DAYS`.
+ */
+export const videoRemovedMessage = (days: number): string => `The video was removed after ${days} days. Re-upload it to make new clips.`;
 
 /** Spoken-language overrides offered at upload (AssemblyAI `language_code`); empty = detect automatically. Labels live in the web catalogue. */
 export const SPOKEN_LANGUAGE_CODES = ["pt", "en", "es", "fr", "de", "it"] as const;

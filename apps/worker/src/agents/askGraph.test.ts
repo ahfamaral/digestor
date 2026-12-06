@@ -304,6 +304,15 @@ describe("Ask graph", () => {
     expect((await listSelections(db, OWNER_ID, s.id))[momentIds[1]!]).toBeUndefined();
   });
 
+  it("the removed-video sentence names the configured retention days (VIDEO_RETENTION_DAYS=7)", async () => {
+    const { s } = await seed();
+    await updateSession(db, s.id, { videoDeletedAt: new Date() });
+    const msg = await ask(s.id, "Clip it.");
+    const llm = new FakeToolLLM([toolStep(call("propose_clip", { start: "00:00:10", end: "00:00:40", title: "x" })), answer("No.")]);
+    await runAsk({ ...depsFor(llm), retentionDays: 7 }, msg.id);
+    expect(toolResults(llm.calls[1]!)[0]).toBe("Error: The video was removed after 7 days. Re-upload it to make new clips.");
+  });
+
   it("a change that can only fail is not put to the journalist: the model reads the error at once", async () => {
     const { s } = await seed();
     await updateSession(db, s.id, { videoDeletedAt: new Date() });

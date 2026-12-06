@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { Annotation, END, START, Send, StateGraph } from "@langchain/langgraph";
 import {
-  PROFILES, ProfileIdSchema, displayTitle, formatTimestamp, type AnalysisBundle, type AskToolCallRecord, type LibraryAskMessage, type LibraryAskSource, type LibraryNotSearchedVideo, type ProfileId, type Transcript,
+  DEFAULT_VIDEO_RETENTION_DAYS, PROFILES, ProfileIdSchema, displayTitle, formatTimestamp, type AnalysisBundle, type AskToolCallRecord, type LibraryAskMessage, type LibraryAskSource, type LibraryNotSearchedVideo, type ProfileId, type Transcript,
 } from "@digestor/core";
 import {
   claimLibraryAskMessage, finishLibraryAskMessage, getCurrentAnalysis, getLibraryAskMessage, getTranscript, listLibraryAskMessages, listLibraryCandidates, listLibraryNotSearchable,
@@ -319,7 +319,7 @@ export function buildLibraryGraph(deps: LibraryAskDeps) {
         .map((r) => ({ sessionId: r.id, title: displayTitle(r.title, r.card?.title.value), reason: "unavailable" as const })),
       ...elsewhere,
     ];
-    if (usable.length === 0) return { final: noIndexedReply(deps.retentionDays ?? 14), fixed: true, notSearched };
+    if (usable.length === 0) return { final: noIndexedReply(deps.retentionDays ?? DEFAULT_VIDEO_RETENTION_DAYS), fixed: true, notSearched };
     const candidates = await Promise.all(usable.map((r) => toCandidate(db, r)));
     if (candidates.length === 1) return { picks: asPicks(candidates, state.question), notSearched };
     let picks: Pick[];
@@ -440,6 +440,6 @@ export async function runLibraryAsk(deps: LibraryAskDeps, messageId: string, opt
   }
   const out = await buildLibraryGraph(deps).invoke({ ownerId: msg.ownerId, question, earlier }, { recursionLimit: 20 });
   const sources: LibraryAskSource[] | null = out.picks.length > 0 ? out.picks.map((p) => ({ label: p.label, sessionId: p.sessionId, title: p.title })) : null;
-  const notSearched = { retentionDays: deps.retentionDays ?? 14, videos: out.notSearched };
+  const notSearched = { retentionDays: deps.retentionDays ?? DEFAULT_VIDEO_RETENTION_DAYS, videos: out.notSearched };
   await finishLibraryAskMessage(db, msg.id, { text: out.final ?? NOT_IN_LIBRARY, sources, toolCalls: out.records, notSearched, status: "done" });
 }

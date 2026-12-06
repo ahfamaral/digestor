@@ -32,7 +32,7 @@ function cookieValue(req: Request, name: string): string | undefined {
  * POST /api/monitor/clip { speechKey } → { sessionId }: one speech's moment in the plenary's official video opened as a
  * YouTube session that downloads only that part (± 20 s), in Portuguese, with the speaker in the hint and the plenary
  * linked as the official record; the profile is left to the context check. Off unless `MONITOR_CLIP_ENABLED=true`;
- * a part over 60 minutes is refused (422). The sign-in is checked here, not only in middleware (which lets the rest of
+ * a part over 60 minutes is refused (422). The sign-in is checked here, not only in the proxy (which lets the rest of
  * `/api/monitor/*` through). Paid like a new video: the account's status, the data disk, then the part's
  * estimate is charged (its length is known) under the user's processing limit; a failed start gives it back.
  */

@@ -7,7 +7,7 @@ import {
 import { requireUser } from "@/lib/currentUser";
 import { errorResponse } from "@/lib/http";
 import { isUuid } from "@/lib/ids";
-import { QUEUE_FAILED, VIDEO_REMOVED, readySession, sendMomentCheckQuietly } from "@/lib/personal";
+import { QUEUE_FAILED, readySession, sendMomentCheckQuietly, videoRemoved } from "@/lib/personal";
 import { approvalDismissed } from "@/lib/prepareData";
 import { asProfile } from "@/lib/preview";
 import { getServer } from "@/lib/server";
@@ -38,7 +38,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
   const ready = await readySession(db, who.user, id, "write");
   if ("error" in ready) return ready.error;
   const { session } = ready;
-  if (session.videoDeletedAt) return errorResponse(409, VIDEO_REMOVED);
+  if (session.videoDeletedAt) return errorResponse(409, videoRemoved());
 
   const all = new Map((await listClips(db, who.user.id, id)).map((c) => [c.id, c]));
   const wanted = [...new Set(parsed.data.clipIds)].map((cid) => all.get(cid));

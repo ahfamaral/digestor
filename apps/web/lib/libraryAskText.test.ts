@@ -92,6 +92,12 @@ describe("notSearchedSummary", () => {
     ]);
   });
 
+  it("names the configured retention days (7)", () => {
+    const out = notSearchedSummary({ retentionDays: 7, videos: [v("c", "removed")] });
+    expect(out?.line).toBe("Not searched: 1 video older than 7 days (search ends 7 days after upload).");
+    expect(out?.items[0]?.reason).toBe("older than 7 days");
+  });
+
   it("says video or videos on the first count only, and names a missing index plainly", () => {
     expect(notSearchedSummary({ retentionDays: 30, videos: [v("a", "unavailable")] })?.line).toBe("Not searched: 1 video can't be searched right now.");
     expect(notSearchedSummary({ retentionDays: 30, videos: [v("a", "removed"), v("b", "removed"), v("c", "unavailable")] })?.line).toBe(

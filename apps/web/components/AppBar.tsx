@@ -14,16 +14,17 @@ const FOCUS = "rounded outline-none focus-visible:ring-2 focus-visible:ring-ring
 
 /**
  * `signedOut` (the login and register pages) leaves out the Sessions link and the account menu: there is nowhere to go before signing in. `area` marks the
- * current top link (`aria-current`; every page that isn't the monitor's or the login is in Sessions); `skipTo` (default
+ * current top link (`aria-current`; every page that isn't the monitor's or the login is in Sessions; `null` marks none,
+ * as on the legal pages); `skipTo` (default
  * `content`, the id every page gives its `<main>`) is the target of the "Skip to content" link, shown on focus.
  * Top bar: "Digestor." logo, a "Sessions" link home, and the six-step indicator (done steps green with ✓, current step
  * bold). Inside a ready session (`session.ready`) Briefing, Prepare and Export are links to jump between them.
  * `labels`: the bar's link texts in another language (the monitor's pages in Portuguese, `MonitorAppBar`); the
  * journalist pages leave it out and stay English.
  */
-export function AppBar({ current, session, facts = { hasClips: false, allReadyRendered: false }, signedOut = false, area, skipTo = "content", labels, children }: { current?: Step; signedOut?: boolean; session?: { id: string; ready: boolean }; facts?: StepFacts; area?: "sessions" | "monitor"; skipTo?: string; labels?: AppBarLabels; children?: React.ReactNode }) {
+export function AppBar({ current, session, facts = { hasClips: false, allReadyRendered: false }, signedOut = false, area, skipTo = "content", labels, children }: { current?: Step; signedOut?: boolean; session?: { id: string; ready: boolean }; facts?: StepFacts; area?: "sessions" | "monitor" | null; skipTo?: string; labels?: AppBarLabels; children?: React.ReactNode }) {
   const at = current ? STEPS.indexOf(current) : -1;
-  const place = area ?? (signedOut ? undefined : "sessions");
+  const place = area === undefined ? (signedOut ? undefined : "sessions") : area;
   const text = labels ?? { sessions: t("appBar.sessions"), monitor: t("appBar.monitor"), skip: t("appBar.skip") };
   return (
     <header lang={labels?.lang} className="relative flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-border bg-white px-4 py-3">

@@ -2,6 +2,7 @@
 import type { MomentChecks, SubtitlePosition, SubtitleStyle, TrackLineInput } from "@digestor/core";
 import { errorMessage } from "./http";
 import { toClipView, toTrackView, type ClipView, type TrackView } from "./prepareData";
+import { creditChanged } from "./creditEvents";
 import { t } from "./i18n";
 
 async function call<T>(url: string, init: RequestInit, map: (body: never) => T): Promise<T> {
@@ -50,9 +51,12 @@ export const requestChecks = (clipId: string): Promise<boolean> =>
 export const fetchTracks = (clipId: string): Promise<TrackView[]> =>
   call(`/api/clips/${clipId}/tracks`, { method: "GET" }, (b: { tracks: Parameters<typeof toTrackView>[0][] }) => b.tracks.map(toTrackView));
 
-/** `rebuild`: replace a ready track with a fresh draft (its edits and approval go). */
-export const addTrack = (clipId: string, language: string, opts?: { rebuild?: boolean }): Promise<TrackView> =>
-  call(`/api/clips/${clipId}/tracks`, json("POST", opts?.rebuild ? { language, rebuild: true } : { language }), toTrackView);
+/** `rebuild`: replace a ready track with a fresh draft (its edits and approval go). A translated language is paid: the credit is read again. */
+export async function addTrack(clipId: string, language: string, opts?: { rebuild?: boolean }): Promise<TrackView> {
+  const track = await call(`/api/clips/${clipId}/tracks`, json("POST", opts?.rebuild ? { language, rebuild: true } : { language }), toTrackView);
+  creditChanged();
+  return track;
+}
 
 /** "Remove" a subtitle language that isn't approved (204, nothing to read back). */
 export async function deleteTrack(id: string): Promise<void> {

@@ -3,7 +3,7 @@ import { confirmClips, getAnalysisVersion, getMoment, listSelections } from "@di
 import { requireUser } from "@/lib/currentUser";
 import { errorResponse } from "@/lib/http";
 import { isUuid } from "@/lib/ids";
-import { VIDEO_REMOVED, readySession, sendMomentCheckQuietly } from "@/lib/personal";
+import { readySession, videoRemoved, sendMomentCheckQuietly } from "@/lib/personal";
 import { getServer } from "@/lib/server";
 
 const BodySchema = z.object({ momentIds: z.array(z.string().uuid()).max(500) }).strict();
@@ -30,7 +30,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
   const { db, boss } = getServer();
   const ready = await readySession(db, user, id, "write");
   if ("error" in ready) return ready.error;
-  if (ready.session.videoDeletedAt) return errorResponse(409, VIDEO_REMOVED);
+  if (ready.session.videoDeletedAt) return errorResponse(409, videoRemoved());
 
   const momentIds = [...new Set(parsed.data.momentIds)];
   const selections = await listSelections(db, user.id, id);

@@ -13,7 +13,10 @@ beforeAll(() => {
   h = createHarness();
 });
 afterAll(() => h.cleanup());
-afterEach(() => h.send.mockReset().mockResolvedValue("job-id"));
+afterEach(() => {
+  h.send.mockReset().mockResolvedValue("job-id");
+  vi.unstubAllEnvs();
+});
 
 const ctx = (id: string) => ({ params: Promise.resolve({ id }) });
 const post = (sessionId: string, body: unknown) =>
@@ -75,12 +78,13 @@ describe("POST /api/sessions/[id]/export", () => {
     expect((await post(sessionId, { clipIds: [bad.id] })).status).toBe(200);
   });
 
-  it("export refuses when the video was removed", async () => {
+  it("export refuses when the video was removed, naming VIDEO_RETENTION_DAYS (7)", async () => {
+    vi.stubEnv("VIDEO_RETENTION_DAYS", "7");
     const { sessionId, good } = await twoClips();
     await updateSession(h.db, sessionId, { videoDeletedAt: new Date() });
     const res = await post(sessionId, { clipIds: [good.id] });
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: "The video was removed after 14 days. Re-upload it to make new clips." });
+    expect(await res.json()).toEqual({ error: "The video was removed after 7 days. Re-upload it to make new clips." });
     expect(h.send).not.toHaveBeenCalled();
   });
 

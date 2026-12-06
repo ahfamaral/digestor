@@ -14,6 +14,7 @@ import { WarningIcon } from "@/components/WarningNote";
 import { ApprovalDismissed } from "@/components/ApprovalDismissed";
 import { exportStatus, exportableIds, inFlight, languageLabel, renderedFirst, sortByOrder, statusLabel, needsList, toMake, type ExportLanguageRow, type ExportRow } from "@/lib/exportRows";
 import { t } from "@/lib/i18n";
+import { VideoRemovedText } from "@/components/RetentionDays";
 import { startRefreshLoop } from "@/lib/refreshLoop";
 import { cn } from "@/lib/utils";
 import { Busy } from "@/components/ui/spinner";
@@ -139,7 +140,7 @@ export function ExportList({ session, names, whoRows, unconfirmed, profile, clip
 
         {session.videoRemoved && (
           <p id="video-removed" role="status" className={`${NOTICE} border-border bg-stone-100 text-stone-800`}>
-            {t("preview.videoRemoved")}
+            <VideoRemovedText />
           </p>
         )}
         {polling && (

@@ -9,6 +9,8 @@ import { clipsMadeByAsk, getMoment, getTranscript, listClipEvents, listClips, li
 import { AppBar } from "@/components/AppBar";
 import { PrepareList, type PrepareClipData } from "@/components/Prepare/PrepareList";
 import { ReadOnlyProvider } from "@/components/ReadOnly";
+import { RetentionDaysProvider } from "@/components/RetentionDays";
+import { retentionDays } from "@/lib/env";
 import { isUuid } from "@/lib/ids";
 import { approvalDismissed, undoStep, defaultCredit, toClipView, toTrackView } from "@/lib/prepareData";
 import { asProfile } from "@/lib/preview";
@@ -102,22 +104,24 @@ async function PrepareScreen({ params }: { params: Promise<{ id: string }> }) {
 
   return (
     <ReadOnlyProvider value={readOnly}>
-      <PrepareList
-        session={{
-          id: session.id,
-          title: session.title,
-          language: session.language,
-          durationMs,
-          hasVideo: session.hasVideo,
-          videoRemoved: session.videoDeletedAt !== null,
-          profile: asProfile(session.profile),
-          goal: readOnly.reason === "demo" ? null : session.goal,
-        }}
-        defaultCredit={defaultCredit(session)}
-        names={names}
-        whoRows={whosWhoRows(names, transcript?.words ?? [])}
-        clips={data}
-      />
+      <RetentionDaysProvider value={retentionDays()}>
+        <PrepareList
+          session={{
+            id: session.id,
+            title: session.title,
+            language: session.language,
+            durationMs,
+            hasVideo: session.hasVideo,
+            videoRemoved: session.videoDeletedAt !== null,
+            profile: asProfile(session.profile),
+            goal: readOnly.reason === "demo" ? null : session.goal,
+          }}
+          defaultCredit={defaultCredit(session)}
+          names={names}
+          whoRows={whosWhoRows(names, transcript?.words ?? [])}
+          clips={data}
+        />
+      </RetentionDaysProvider>
     </ReadOnlyProvider>
   );
 }

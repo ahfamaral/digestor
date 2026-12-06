@@ -1,5 +1,5 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { JOB_OPTIONS, OWNER_ID, QUEUES, trackLinesVersion, VIDEO_REMOVED } from "@digestor/core";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { JOB_OPTIONS, OWNER_ID, QUEUES, trackLinesVersion } from "@digestor/core";
 import {
   createCustomPerson, getFindMore, replaceAiAttributions, setHumanAttribution, claimFindMore,
   createClip, createTrack, deleteClip, failTrack, getClip, getTrack, listClips, setTrackBurnStatus, listSelections, setMomentChecks, setTrackCues, updateSession,
@@ -21,7 +21,10 @@ beforeAll(() => {
   h = createHarness();
 });
 afterAll(() => h.cleanup());
-afterEach(() => h.send.mockClear());
+afterEach(() => {
+  h.send.mockClear();
+  vi.unstubAllEnvs();
+});
 
 const ctx = (id: string) => ({ params: Promise.resolve({ id }) });
 const req = (body: unknown, method = "POST") => new Request("http://localhost/x", { method, body: JSON.stringify(body) });
@@ -104,13 +107,14 @@ describe("POST /api/sessions/[id]/clips", () => {
     expect(await listClips(h.db, OWNER_ID, sessionId)).toHaveLength(2);
   });
 
-  it("refuses with the removal copy once the video is gone", async () => {
+  it("refuses with the removal copy once the video is gone, naming VIDEO_RETENTION_DAYS (7)", async () => {
+    vi.stubEnv("VIDEO_RETENTION_DAYS", "7");
     const { sessionId, moments } = await seedReadySession(h.db);
     await putSelection(req({ status: "approved" }, "PUT"), ctx(moments[0]!.id));
     await updateSession(h.db, sessionId, { videoDeletedAt: new Date() });
     const res = await confirm(req({ momentIds: [moments[0]!.id] }), ctx(sessionId));
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: "The video was removed after 14 days. Re-upload it to make new clips." });
+    expect(await res.json()).toEqual({ error: "The video was removed after 7 days. Re-upload it to make new clips." });
     expect(await listClips(h.db, OWNER_ID, sessionId)).toHaveLength(0);
   });
 });
@@ -529,7 +533,8 @@ describe("tracks follow the cut (R27)", () => {
 });
 
 describe("kept clips are frozen once the video is removed (R30)", () => {
-  const REMOVED = { error: "The video was removed after 14 days. Re-upload it to make new clips." };
+  const REMOVED = { error: "The video was removed after 7 days. Re-upload it to make new clips." };
+  beforeEach(() => vi.stubEnv("VIDEO_RETENTION_DAYS", "7"));
 
   it("bounds, extend, format, crop, credit, undo and track changes answer 409; acknowledgements still save", async () => {
     const { sessionId, clip } = await clipFor();
@@ -640,9 +645,10 @@ describe("PATCH /api/clips/[id] subtitle style and position", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ subtitlePosition: "top", subtitleStyle: "yellow", midSentence: false });
     expect(await (await patchClip(req({ subtitleStyle: "white_box", subtitlePosition: "bottom" }, "PATCH"), ctx(clip!.id))).json()).toMatchObject({ subtitleStyle: "white_box", subtitlePosition: "bottom" });
+    vi.stubEnv("VIDEO_RETENTION_DAYS", "7");
     await updateSession(h.db, sessionId, { videoDeletedAt: new Date() });
     const frozen = await patchClip(req({ subtitleStyle: "white" }, "PATCH"), ctx(clip!.id));
     expect(frozen.status).toBe(409);
-    expect(await frozen.json()).toEqual({ error: VIDEO_REMOVED });
+    expect(await frozen.json()).toEqual({ error: "The video was removed after 7 days. Re-upload it to make new clips." });
   });
 });

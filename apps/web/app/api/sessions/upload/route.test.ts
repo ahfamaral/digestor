@@ -228,7 +228,7 @@ describe("PUT /api/sessions/upload", () => {
     });
   });
 
-  // The middleware skips this route (it would buffer the whole body), so the route checks the sign-in itself.
+  // The proxy skips this route (it would buffer the whole body), so the route checks the sign-in itself.
   it("needs a signed-in user", async () => {
     setUserForTests(null);
     try {

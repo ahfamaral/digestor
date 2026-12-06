@@ -56,7 +56,7 @@ Fill in every variable:
 | `ASSEMBLYAI_API_KEY` | Your AssemblyAI API key (transcription). |
 | `MIN_FREE_DISK_GB` | New uploads, YouTube links and "Clip this speech" are refused with "The server is full right now. Please try again later." when the data disk has less free space than this (default 5). `0` turns the guard off. A disk the web app can't measure (`statfs` fails) lets the upload through and logs `disk guard: measuring the data disk failed`. The admin page shows free and total space. |
 | `MAX_UPLOAD_GB` | Upload limit (default 5). |
-| `VIDEO_RETENTION_DAYS` | Source videos (and the pipeline run rows) older than this are removed daily at 03:00 UTC (default 14). Sessions, briefings, thumbnails and rendered clips stay. Sessions still processing are never touched. If you change it, also change the "after 14 days" wording of `VIDEO_REMOVED` in `packages/core/src/upload.ts`. |
+| `VIDEO_RETENTION_DAYS` | Source videos (and the pipeline run rows) older than this are removed daily at 03:00 UTC (default 14). Sessions, briefings, thumbnails and rendered clips stay. Sessions still processing are never touched. The app's copy ("The video was removed after N days.", "search works for N days after upload") reads the same setting (core `retentionDaysFrom`), so nothing else needs editing; the web reads it too (compose passes `.env` to it), and both need a restart to pick up a change (`$C up -d web worker`). |
 | `POSTGRES_PASSWORD` | **Required.** The database password, letters and digits only (it goes inside `DATABASE_URL`), for example `openssl rand -hex 24`. Compose refuses to start without it. It only takes effect when the `pgdata` volume is first created: on a server that already has data, also run `docker compose -f docker-compose.yml -f docker-compose.prod.yml exec postgres psql -U digestor -d digestor -c "ALTER USER digestor PASSWORD '<the new password>'"` before restarting. |
 | `PUBLIC_HOSTNAME` | The DNS name from step 2, for example `digestor.example.com` (no `https://`). |
 
@@ -116,20 +116,25 @@ Run steps 2 to 5 in one sitting, before the next daily clean-up (03:00 UTC), so 
 
 1. **Back up the database** (see Backups): `$C exec -T postgres pg_dump -U digestor -d digestor -Fc > digestor-$(date +%F)-before-accounts.dump`, and copy it off the server. Check `df -h /` (at least 15 GB free before the build).
 2. **`.env`:** delete the `APP_PASSWORD` line (compose no longer reads it; nothing checks it any more). Set `MIN_FREE_DISK_GB=5`. Leave `VIDEO_RETENTION_DAYS` as it is for now (step 6). Then `git pull` and `$C up -d --build`; `migrate` applies 0040 and 0041. From now on every page except the sign-in, register, legal pages and the Câmara monitor asks for an account.
-3. **Give the owner a sign-in** (the `owner` row has no password until then, so nobody can sign in as it). The password is read from `ADMIN_PASSWORD` only (at least 10 characters), never typed on the command line:
+3. **Give the owner a sign-in** (the `owner` row has no password until then, so nobody can sign in as it). The password is read from `ADMIN_PASSWORD` only (at least 10 characters), never typed on the command line. Run this in the server's own terminal (an SSH session on the server, not a script or a tool that logs what it runs), one command per line, each command kept on one line:
 
    ```bash
    read -rs ADMIN_PASSWORD && export ADMIN_PASSWORD
-   $C exec -e ADMIN_PASSWORD worker pnpm --filter @digestor/worker exec tsx scripts/create-admin.ts you@example.com
+   echo ${#ADMIN_PASSWORD}
+   $C exec -e ADMIN_PASSWORD="$ADMIN_PASSWORD" -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 worker pnpm --filter @digestor/worker exec tsx scripts/create-admin.ts you@example.com
    unset ADMIN_PASSWORD
    ```
+
+   `read -rs` waits for the password without showing it: type it and press Enter. `echo ${#ADMIN_PASSWORD}` prints only its length (at least 10; 0 means it wasn't read, so run `read` again). Type the password only at that prompt, never inside a command: a command line lands in the shell history. If that happens, run `history -c` in that shell and choose another password.
+
+   Why the extra parts: the production image has no pnpm, so Corepack would stop to ask "Do you want to continue? [Y/n]" before downloading it (`-e COREPACK_ENABLE_DOWNLOAD_PROMPT=0`, not a secret, answers that); and the server's Compose did not pass a bare `-e ADMIN_PASSWORD` through (the script answered "Set ADMIN_PASSWORD to at least 10 characters."), so the value is given as `-e ADMIN_PASSWORD="$ADMIN_PASSWORD"`, expanded by your shell from the variable, never typed. The expanded value is briefly visible in the host's process list while the command runs (fine on a single-user VPS).
 
    Use an admin email different from the contact email on the Impressum page (`legal.impressum.contactBody` in `apps/web/messages/en.ts`): that one is public, and the admin sign-in shouldn't be guessable from it.
 
    It prints `The admin signs in as you@example.com.` Running it again changes the email or password and signs the owner out everywhere. It refuses an invalid email, a short password, or an email another account already has.
 4. **Sign in** at `https://<PUBLIC_HOSTNAME>/login` with that email: the Sessions page lists every existing video, with its clips and Ask threads. The app bar shows "Admin" and, once people register, "N waiting".
 5. **Demo videos:** on `/admin`, under "Demo videos", tick "Public" for the videos other users may look at (read only: no editing, no paid action, no downloads). A public session keeps its video, run row, Ask threads and search index past `VIDEO_RETENTION_DAYS`. A session whose video was already removed can be made public, but it won't play (the admin page marks it "Video removed").
-6. **Retention back to 14 days**, only after step 5: set `VIDEO_RETENTION_DAYS=14` in `.env` and `$C up -d worker`. The next daily clean-up (03:00 UTC) removes the source video, audio, preview, run row, Ask threads and search index of every *non-public* session older than 14 days (their analyses, clips and Ask answers stay; their clips are frozen). Public sessions are skipped.
+6. **Retention back to 14 days**, only after step 5: set `VIDEO_RETENTION_DAYS=14` in `.env` and `$C up -d web worker` (the web names the days in its copy). The next daily clean-up (03:00 UTC) removes the source video, audio, preview, run row, Ask threads and search index of every *non-public* session older than 14 days (their analyses, clips and Ask answers stay; their clips are frozen). Public sessions are skipped.
 7. **Check it live** with a second account in a private window: register, see "Your account is waiting for approval…", the demo videos and the monitor, every paid button disabled; approve it on `/admin` with a little credit, start one cheap action (an Ask question on an own video costs $0.01), and see the credit drop. Then suspend that test account (accounts can't be deleted from the app).
 8. **Stray file:** `~/uploads/merkel-osang.mp4` (1.5 GB, outside the app's volumes) is the owner's call: delete it (`rm ~/uploads/merkel-osang.mp4`) once the Merkel interview is on the server as a public demo session, or keep it as the upload source until then. It takes space on the same disk the guard measures.
 

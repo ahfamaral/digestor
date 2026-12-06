@@ -20,6 +20,7 @@ import { runForAll } from "@/lib/forAllRun";
 import { startRefreshLoop } from "@/lib/refreshLoop";
 import { cn } from "@/lib/utils";
 import { t } from "@/lib/i18n";
+import { VideoRemovedText } from "@/components/RetentionDays";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ApprovalDismissed } from "@/components/ApprovalDismissed";
@@ -460,7 +461,7 @@ export function PrepareList({ session, defaultCredit, names, whoRows, clips }: P
 
         {session.videoRemoved && (
           <p id="video-removed" role="status" className={`${NOTICE} border-border bg-stone-100 text-stone-800`}>
-            {t("preview.videoRemoved")}
+            <VideoRemovedText />
           </p>
         )}
 
@@ -909,7 +910,7 @@ function ClipPlayer({
       <div className="grid gap-2">
         <div className="flex aspect-video w-full items-center justify-center overflow-hidden rounded-lg bg-stone-900">
           {videoRemoved ? (
-            <p className="px-4 text-center text-xs text-stone-300">{t("preview.videoRemoved")}</p>
+            <p className="px-4 text-center text-xs text-stone-300"><VideoRemovedText /></p>
           ) : (
             <div className={cn("relative h-full", vertical ? "aspect-[9/16]" : "w-full")}>
               <Waveform mediaRef={audioRef} playing={playing && sounding} />
@@ -928,7 +929,7 @@ function ClipPlayer({
     <div className="grid gap-2">
       <div className="flex aspect-video w-full items-center justify-center overflow-hidden rounded-lg bg-stone-900">
         {videoRemoved ? (
-          <p className="px-4 text-center text-xs text-stone-300">{t("preview.videoRemoved")}</p>
+          <p className="px-4 text-center text-xs text-stone-300"><VideoRemovedText /></p>
         ) : playing ? (
           <MediaPlayer
             key={src}

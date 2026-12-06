@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { retentionDaysFrom } from "@digestor/core";
 
 // The paths below are runtime lookups, not imports: `turbopackIgnore` stops Next from tracing the whole repo.
 
@@ -15,6 +16,15 @@ export function repoRoot(start = process.cwd()): string {
 export function loadRootEnv(): void {
   const file = path.join(/*turbopackIgnore: true*/ repoRoot(), ".env");
   if (existsSync(file)) process.loadEnvFile(file);
+}
+
+/**
+ * VIDEO_RETENTION_DAYS (default 14), read per call with the worker's parsing (core `retentionDaysFrom`), so the copy
+ * names the days the clean-up uses.
+ */
+export function retentionDays(): number {
+  loadRootEnv();
+  return retentionDaysFrom(process.env.VIDEO_RETENTION_DAYS);
 }
 
 /** DATA_DIR, with a relative value resolved against the repo root (not apps/web). */

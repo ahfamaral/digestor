@@ -2,7 +2,7 @@ import { z } from "zod";
 import { Command, MemorySaver, type BaseCheckpointSaver } from "@langchain/langgraph";
 import {
   GRANULARITY, HIGHLIGHT_TYPES, defaultCredit, type HighlightTypeId, HighlightTypeIdSchema, LANGUAGES, PROFILES, ProfileIdSchema, QUEUES, findBoundaries, formatTimestamp,
-  normaliseName, parseTimestamp, personAt, renderTranscript, sliceWords, snapEdges, snapRange, toSentences, VIDEO_REMOVED,
+  normaliseName, parseTimestamp, personAt, renderTranscript, sliceWords, snapEdges, snapRange, toSentences, DEFAULT_VIDEO_RETENTION_DAYS, videoRemovedMessage,
   type AnalysisBundle, type Attribution, type AskToolCallRecord, type Boundary, type CardClip, type Clip, type ClipFormat, type ContextCard, type Person, type SelectionStatus, type ToolApprovalCall,
   type StaleClip, type ToolApprovalResolution, type Transcript, type Word,
 } from "@digestor/core";
@@ -87,6 +87,8 @@ export type AskDeps = {
    * without it those checks wait for Prepare's poll.
    */
   send?: JobSender;
+  /** VIDEO_RETENTION_DAYS, for the "video was removed after N days" sentence (default 14). */
+  retentionDays?: number;
 };
 
 export type JobSender = (queue: string, data: Record<string, string>, singletonKey: string) => Promise<void>;
@@ -115,6 +117,8 @@ export type AskContext = {
   db: Db;
   search: AskDeps["search"];
   send: JobSender | undefined;
+  /** VIDEO_RETENTION_DAYS (AskDeps), named when a tool needs the removed video (default 14). */
+  retentionDays?: number;
   messageId: string;
   ownerId: string;
   session: Session;
@@ -374,7 +378,7 @@ function requireAnalysis(ctx: AskContext): AnalysisBundle {
 }
 
 function requireVideo(ctx: AskContext): void {
-  if (ctx.session.videoDeletedAt) throw new ToolInputError(VIDEO_REMOVED);
+  if (ctx.session.videoDeletedAt) throw new ToolInputError(videoRemovedMessage(ctx.retentionDays ?? DEFAULT_VIDEO_RETENTION_DAYS));
 }
 
 /**
@@ -1340,7 +1344,7 @@ export const record = (call: ToolCallRequest, out: ToolResult & { ok: boolean })
 export type AskRun = { ctx: AskContext; system: string };
 
 /** Loads the session, analysis, transcript and names for answer `msg`, and builds the system prompt. */
-export async function loadAskRun(deps: Pick<AskDeps, "db" | "search" | "send">, msg: AskMessage): Promise<AskRun> {
+export async function loadAskRun(deps: Pick<AskDeps, "db" | "search" | "send" | "retentionDays">, msg: AskMessage): Promise<AskRun> {
   const { db } = deps;
   const session = await getSession(db, msg.sessionId);
   if (!session) throw new Error(`Session not found: ${msg.sessionId}`);
@@ -1349,6 +1353,7 @@ export async function loadAskRun(deps: Pick<AskDeps, "db" | "search" | "send">, 
     db,
     search: deps.search,
     send: deps.send,
+    retentionDays: deps.retentionDays,
     messageId: msg.id,
     ownerId: msg.ownerId,
     session,

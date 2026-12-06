@@ -1,14 +1,16 @@
-import { JOB_OPTIONS, QUEUES, VIDEO_REMOVED, cutsMidSentence, findBoundaries, type Range } from "@digestor/core";
+import { JOB_OPTIONS, QUEUES, cutsMidSentence, findBoundaries, videoRemovedMessage, type Range } from "@digestor/core";
 import {
   claimMomentCheck, getAnalysisVersion, getClip, getClipAny, getMoment, getTranscript, releaseMomentCheck, type Clip, type Db, type Session,
 } from "@digestor/core/server";
 import { loadSessionFor, type Access, type AccessMode } from "./access";
 import type { CurrentUser } from "./currentUser";
+import { retentionDays } from "./env";
 import { errorResponse } from "./http";
 import type { JobSender } from "./server";
 
 export const NOT_READY = "This video isn't ready yet.";
-export { VIDEO_REMOVED };
+/** The 409 sentence once the session's video was removed, naming the configured `VIDEO_RETENTION_DAYS`. */
+export const videoRemoved = (): string => videoRemovedMessage(retentionDays());
 export const QUEUE_FAILED = "Couldn't queue the job. Please try again.";
 
 /**
@@ -83,7 +85,7 @@ export async function sendMomentCheckQuietly(db: Db, boss: JobSender, momentId: 
 
 /** R30: once the video is removed, a kept clip and its subtitles are frozen (their rendered files still download). */
 export function frozenError(session: Session): Response | null {
-  return session.videoDeletedAt ? errorResponse(409, VIDEO_REMOVED) : null;
+  return session.videoDeletedAt ? errorResponse(409, videoRemoved()) : null;
 }
 
 /** True when the cut starts or ends inside a sentence (an Alt cut); false when there is no transcript to tell. */

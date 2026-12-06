@@ -1,11 +1,19 @@
+import { Suspense } from "react";
 import { AppBar } from "@/components/AppBar";
+import { getCurrentUser } from "@/lib/currentUser";
 import { t } from "@/lib/i18n";
 
-/** Shared frame of the Impressum and privacy pages: the top bar, the draft notice and the text. Visible signed in or out. */
+/**
+ * Shared frame of the Impressum and privacy pages: the top bar, the draft notice and the text. Visible signed in or out.
+ * The bar depends on the visitor (read per request), so it sits in its own Suspense and the page itself stays static:
+ * the signed-out bar is the shell's fallback.
+ */
 export function LegalPage({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <>
-      <AppBar signedOut />
+      <Suspense fallback={<AppBar signedOut />}>
+        <LegalAppBar />
+      </Suspense>
       <main id="content" tabIndex={-1} className="mx-auto w-full max-w-3xl flex-1 px-4 py-8 outline-none sm:px-6">
         <h1 className="text-2xl font-bold tracking-tight">{title}</h1>
         <p className="mt-3 rounded-lg border border-border bg-white px-3 py-2 text-sm text-muted-foreground">{t("legal.draft")}</p>
@@ -13,6 +21,11 @@ export function LegalPage({ title, children }: { title: string; children: React.
       </main>
     </>
   );
+}
+
+/** The signed-in app bar (Sessions, Monitor, account menu; no link marked current) for a signed-in visitor, else the signed-out one. */
+export async function LegalAppBar() {
+  return (await getCurrentUser()) ? <AppBar area={null} /> : <AppBar signedOut />;
 }
 
 export function LegalSection({ title, children }: { title: string; children: React.ReactNode }) {

@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { and, asc, count, desc, eq, gt, lt } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, lt, sql } from "drizzle-orm";
 import type { Db } from "./client.ts";
 import { authSessions, sessions, users } from "./schema.ts";
 import { hashPassword } from "../password.ts";
@@ -79,10 +79,23 @@ export async function deleteUserSessions(db: Db, userId: string): Promise<void> 
   await db.delete(authSessions).where(eq(authSessions.userId, userId));
 }
 
+/**
+ * Moves a user to `status`. The first move to `approved` records when and by whom (`approvedAt`, `approvedBy`); a later
+ * one (reactivating a suspended account) keeps that original approval.
+ */
 export async function setUserStatus(db: Pick<Db, "update">, id: string, status: User["status"], byId: string): Promise<void> {
+  const firstApproval = sql`${users.approvedAt} IS NULL`;
   await db
     .update(users)
-    .set(status === "approved" ? { status, approvedAt: new Date(), approvedBy: byId } : { status })
+    .set(
+      status === "approved"
+        ? {
+            status,
+            approvedAt: sql`CASE WHEN ${firstApproval} THEN now() ELSE ${users.approvedAt} END`,
+            approvedBy: sql`CASE WHEN ${firstApproval} THEN ${byId} ELSE ${users.approvedBy} END`,
+          }
+        : { status },
+    )
     .where(eq(users.id, id));
 }
 

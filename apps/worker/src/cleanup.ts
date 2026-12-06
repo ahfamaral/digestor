@@ -1,4 +1,5 @@
 import type { ChromaClient } from "chromadb";
+import { retentionDaysFrom } from "@digestor/core";
 import { deleteSessionIndex } from "./search/index.js";
 import { releaseReadyAudio, type AudioDeps } from "./pipeline/audio.js";
 import { deleteAskThreads, deleteExpiredAuthSessions, deletePipelineRun, getRunningAnalysis, listSessionsWithExpiredVideo, updateSession, type Db, type LocalStorage, type Stage } from "@digestor/core/server";
@@ -63,10 +64,9 @@ export async function runVideoRetention(deps: CleanupDeps, days: number): Promis
   return { removed };
 }
 
-/** VIDEO_RETENTION_DAYS from the environment (default 14); invalid or non-positive values fall back to the default. */
+/** VIDEO_RETENTION_DAYS from the environment (default 14); invalid or non-positive values fall back to the default (core `retentionDaysFrom`, as the web reads it). */
 export function videoRetentionDays(env: NodeJS.ProcessEnv = process.env): number {
-  const n = Number(env.VIDEO_RETENTION_DAYS);
-  return Number.isFinite(n) && n > 0 ? n : 14;
+  return retentionDaysFrom(env.VIDEO_RETENTION_DAYS);
 }
 
 export type DailyCleanupDeps = CleanupDeps & { storage: CleanupDeps["storage"] & AudioDeps["storage"] };

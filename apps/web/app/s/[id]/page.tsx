@@ -22,6 +22,8 @@ import { loadSessionForPage } from "@/lib/pageSession";
 import type { Access } from "@/lib/access";
 import type { ReadOnlyState } from "@/lib/readOnly";
 import { ReadOnlyProvider } from "@/components/ReadOnly";
+import { RetentionDaysProvider } from "@/components/RetentionDays";
+import { retentionDays } from "@/lib/env";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { pastContext } from "@/lib/stepLinks";
@@ -106,7 +108,9 @@ async function BriefingScreen({ session, access, readOnly }: { session: Session;
       <main id="content" tabIndex={-1} className={props ? "outline-none mx-auto w-full max-w-5xl flex-1 px-4 pt-6 sm:px-6" : "outline-none mx-auto w-full max-w-5xl flex-1 px-4 py-6 sm:px-6"}>
         {props ? (
           <ReadOnlyProvider value={readOnly}>
-            <Briefing key={props.analysis.id} {...props} />
+            <RetentionDaysProvider value={retentionDays()}>
+              <Briefing key={props.analysis.id} {...props} />
+            </RetentionDaysProvider>
           </ReadOnlyProvider>
         ) : (
           <>

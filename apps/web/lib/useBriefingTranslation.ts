@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import type { TranslatedBriefingContent } from "@digestor/core";
 import { translationFromResponse, type Translation } from "./briefingTranslation";
+import { creditChanged } from "./creditEvents";
 import { t } from "./i18n";
 
 const POLL_MS = 3000;
@@ -58,6 +59,7 @@ export function useBriefingTranslation(analysisId: string): BriefingTranslation 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ language: code }),
       });
+      if (res.ok) creditChanged();
       next = translationFromResponse("request", res.status, await res.json().catch(() => null));
     } catch {
       next = { status: "failed", error: t("preview.translationFailed") };

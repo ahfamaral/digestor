@@ -10,7 +10,7 @@ import { requireUser, type CurrentUser } from "@/lib/currentUser";
 import { asSelectionStatus, parseApprovalPayload, staleLine } from "@/lib/askText";
 import { errorResponse } from "@/lib/http";
 import { isUuid } from "@/lib/ids";
-import { QUEUE_FAILED, VIDEO_REMOVED, readySession, sendMomentCheckQuietly, sessionIdOfMoment } from "@/lib/personal";
+import { QUEUE_FAILED, readySession, sendMomentCheckQuietly, sessionIdOfMoment, videoRemoved } from "@/lib/personal";
 import { getServer } from "@/lib/server";
 import { translationUsdForCard, withCharge } from "@/lib/spend";
 
@@ -72,7 +72,7 @@ async function decideApproval(user: CurrentUser, raw: unknown, action: AskAction
   let resolution: ToolApprovalResolution = { decision: parsed.data.decision };
   if (parsed.data.decision !== "reject") {
     // A change can't be made once the video is gone (R30); rejecting still lets the answer finish.
-    if (session.videoDeletedAt) return errorResponse(409, VIDEO_REMOVED);
+    if (session.videoDeletedAt) return errorResponse(409, videoRemoved());
     // A clip changed by hand (or removed) since the card was made: nothing is applied; the answer ends as a refusal.
     const cardClips = (parseApprovalPayload(action.payload)?.calls ?? []).flatMap((c) => c.clips ?? []);
     const stale = cardClips.length > 0 ? await staleCardClips(db, user.id, cardClips) : [];

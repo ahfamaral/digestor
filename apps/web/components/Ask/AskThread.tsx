@@ -18,7 +18,9 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { creditLeftText } from "@/lib/cost";
 import { errorMessage } from "@/lib/http";
 import { t } from "@/lib/i18n";
+import { VideoRemovedText } from "@/components/RetentionDays";
 import { useCreditLeft } from "@/lib/useCreditLeft";
+import { creditChanged } from "@/lib/creditEvents";
 import { Busy, Spinner } from "@/components/ui/spinner";
 
 const MAX_QUESTION = 500;
@@ -261,6 +263,7 @@ export function AskThread({ sessionId, language, hasVideo, videoRemoved, example
         throw new Error(message);
       }
       await load(true);
+      creditChanged(); // an approved card may queue paid translations
       if (body.decision === "confirm") router.refresh();
     } catch (err) {
       setError(key, err instanceof Error && err.message ? err.message : fallback);
@@ -349,7 +352,7 @@ export function AskThread({ sessionId, language, hasVideo, videoRemoved, example
 
     {videoRemoved && (
       <p id="ask-video-removed" role="status" className="border-b border-border bg-stone-100 px-4 py-2 text-xs text-stone-800">
-        {t("preview.videoRemoved")}
+        <VideoRemovedText />
       </p>
     )}
 

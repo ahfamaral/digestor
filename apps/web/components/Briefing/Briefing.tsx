@@ -28,6 +28,7 @@ import { displayStatuses, reconcileOverlay, type StatusOverlay } from "@/lib/sta
 import { useBriefingTranslation } from "@/lib/useBriefingTranslation";
 import { useFindMore } from "@/lib/useFindMore";
 import { languageName, t, type MessageKey } from "@/lib/i18n";
+import { VideoRemovedText } from "@/components/RetentionDays";
 import { spendingLines } from "@/lib/cost";
 import type { BriefingProps } from "@/lib/briefingPage";
 import { Controls } from "./Controls";
@@ -370,7 +371,7 @@ export function Briefing(props: BriefingProps) {
       )}
       {session.videoRemoved && (
         <p id="video-removed" role="status" className={`${NOTICE} border-border bg-stone-100 text-stone-800`}>
-          {t("preview.videoRemoved")}
+          <VideoRemovedText />
         </p>
       )}
       {sensitive && (

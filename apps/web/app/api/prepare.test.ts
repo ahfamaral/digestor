@@ -12,7 +12,10 @@ beforeAll(() => {
   h = createHarness();
 });
 afterAll(() => h.cleanup());
-afterEach(() => h.send.mockReset().mockResolvedValue("job-id"));
+afterEach(() => {
+  h.send.mockReset().mockResolvedValue("job-id");
+  vi.unstubAllEnvs();
+});
 
 const ctx = (id: string) => ({ params: Promise.resolve({ id }) });
 const get = () => new Request("http://localhost/x");
@@ -156,11 +159,12 @@ describe("POST /api/clips/merge", () => {
     expect(res.status).toBe(404);
   });
 
-  it("answers 409 VIDEO_REMOVED once the video is removed", async () => {
+  it("answers 409 with videoRemovedMessage once the video is removed", async () => {
     const { sessionId, a, b } = await three();
     await updateSession(h.db, sessionId, { videoDeletedAt: new Date() });
+    vi.stubEnv("VIDEO_RETENTION_DAYS", "7");
     const res = await post({ clipIds: [a.id, b.id] });
     expect(res.status).toBe(409);
-    expect((await res.json()).error).toBeTruthy();
+    expect((await res.json()).error).toBe("The video was removed after 7 days. Re-upload it to make new clips.");
   });
 });

@@ -1,6 +1,6 @@
 ---
 name: nextjs16-gotchas
-description: Version-pinned pitfalls of Next.js 16 (App Router, Cache Components, Turbopack, middleware, standalone output) as used in Digestor's web app, with the patterns that fixed them. Read this before adding or changing a page, layout, route handler, middleware/password gate, upload or file-serving route, SSE stream, server/client component boundary, next.config, or the web Dockerfile — and when debugging "works in dev, broken in build", truncated uploads, pages stuck on the loading fallback, unexpected 200s, or imports that fail only under Turbopack. Use it for Plan 2 web work too (copilot chat route, heat timeline UI).
+description: Version-pinned pitfalls of Next.js 16 (App Router, Cache Components, Turbopack, proxy (formerly middleware), standalone output) as used in Digestor's web app, with the patterns that fixed them. Read this before adding or changing a page, layout, route handler, proxy (middleware)/sign-in gate, upload or file-serving route, SSE stream, server/client component boundary, next.config, or the web Dockerfile — and when debugging "works in dev, broken in build", truncated uploads, pages stuck on the loading fallback, unexpected 200s, or imports that fail only under Turbopack. Use it for Plan 2 web work too (copilot chat route, heat timeline UI).
 ---
 
 # Next.js 16: what bit us
@@ -9,13 +9,13 @@ Verified against `next` 16.4 with React 19.3 (`apps/web/package.json`). If the l
 
 Architecture reminder: the web app only reads/writes Postgres and **enqueues** jobs (send-only pg-boss). All LLM, transcription, ffmpeg and yt-dlp work runs in the worker. Keep it that way — a route handler that calls Claude or ffmpeg will block a request for minutes and doesn't survive restarts.
 
-## Middleware and the password gate
+## Proxy (formerly middleware) and the sign-in gate
 
-1. **Middleware runs on the Edge runtime: no Node `crypto`, `fs`, `pg`.** The HMAC cookie uses Web Crypto (`crypto.subtle`) in `lib/auth.ts`, which works in both middleware and Node route handlers. Don't import anything server-only into `middleware.ts`.
-2. **When middleware runs on a request, Next buffers the body in memory and truncates it past 10 MB.** Streamed multi-GB uploads break silently. The upload route is excluded from the matcher and **checks the gate itself** (`isAuthorized(authCookieFrom(req))` at the top of `PUT`). Any new large-body route needs the same: exclude it and gate it in the handler.
-3. **Anchor matcher exclusions** (`api/sessions/upload$`). An unanchored exclusion also skips the gate for every future route under that prefix. Test both the excluded path and a sibling path (`middleware.test.ts`).
+1. **The gate lives in `proxy.ts`** (Next 16's name for middleware: the file is `proxy.ts`, the function is exported as `proxy`, with `config.matcher` beside it; `middleware.ts` is deprecated and prints a warning). The proxy runs on the Node runtime (not configurable), but keep it light: it only checks the cookie's shape (`looksLikeToken` in `lib/auth.ts`, no DB); pages and routes decide with `getCurrentUser`.
+2. **When the proxy runs on a request, Next buffers the body in memory and truncates it past 10 MB** (`experimental.proxyClientMaxBodySize`). Streamed multi-GB uploads break silently. The upload route is excluded from the matcher and **checks the sign-in itself** (`requireUser` at the top of `PUT`). Any new large-body route needs the same: exclude it and gate it in the handler.
+3. **Anchor matcher exclusions** (`api/sessions/upload$`). An unanchored exclusion also skips the gate for every future route under that prefix. Test both the excluded path and a sibling path (`proxy.test.ts`).
 4. **Pages redirect to `/login`, API routes answer 401 JSON** — keep that split for new routes.
-5. Next 16 deprecates `middleware.ts` in favour of `proxy.ts` (dev prints a warning). Renaming is a separate, deliberate change — re-test the gate and the upload exclusion if you do it.
+5. Config flags that had "middleware" in the name are renamed too (`skipProxyUrlNormalize`, `proxyClientMaxBodySize`).
 
 ## Cache Components and rendering
 

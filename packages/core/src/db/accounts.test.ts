@@ -65,6 +65,22 @@ describe("users", () => {
   });
 });
 
+describe("setUserStatus", () => {
+  it("approve, suspend, reactivate: the first approval's time and admin stay", async () => {
+    const u = (await createUser(db, { email: "c@x.com", password: "one" }))!;
+    const other = (await createUser(db, { email: "admin2@x.com", password: "two" }))!;
+    await setUserStatus(db, u.id, "approved", "owner");
+    const first = (await getUser(db, u.id))!;
+    expect(first).toMatchObject({ status: "approved", approvedBy: "owner" });
+    expect(first.approvedAt).toBeInstanceOf(Date);
+    await new Promise((r) => setTimeout(r, 20));
+    await setUserStatus(db, u.id, "suspended", other.id);
+    expect(await getUser(db, u.id)).toMatchObject({ status: "suspended", approvedBy: "owner", approvedAt: first.approvedAt });
+    await setUserStatus(db, u.id, "approved", other.id);
+    expect(await getUser(db, u.id)).toMatchObject({ status: "approved", approvedBy: "owner", approvedAt: first.approvedAt });
+  });
+});
+
 describe("auth sessions", () => {
   it("a fresh token finds the user; the token itself is not stored", async () => {
     const u = (await createUser(db, { email: "c@x.com", password: "pw" }))!;
