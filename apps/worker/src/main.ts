@@ -21,6 +21,7 @@ import {
   ResumeJobSchema,
   StartJobSchema,
   TranslateBriefingJobSchema,
+  vectorStoreFrom,
 } from "@digestor/core";
 import { LocalStorage, createDb, createPool } from "@digestor/core/server";
 import { CLEANUP_CRON, CLEANUP_QUEUE, runDailyCleanup, videoRetentionDays } from "./cleanup.js";
@@ -218,7 +219,8 @@ async function main() {
   // Search by meaning: new speeches into the index, revised ones' old chunks out, then new or changed roll calls and
   // bills, at most 2,000 items a run (a backlog catches up over the next days, or at once with
   // scripts/monitor-embed.ts). A throw retries; reruns are safe.
-  const meaning = { db, chroma, embedder };
+  const store = vectorStoreFrom(process.env);
+  const meaning = { db, chroma, embedder, store };
   await boss.work(MONITOR_EMBED_QUEUE, { batchSize: 1 }, async () => {
     const out = await embedMonitor(meaning, MONITOR_EMBED_MAX_PER_RUN);
     console.log("monitor.embed:", JSON.stringify(out));
@@ -240,6 +242,11 @@ async function main() {
       search: (q, k) => searchSpeechMeaning(meaning, q, k),
       passages: (q, keys, per) => speechPassages(meaning, q, keys, per),
       searchRecords: (kind, q, ids, k) => searchRecordMeaning(meaning, kind, q, ids, k),
+      embed: async (q) => {
+        const [vector] = await embedder.embed([q], "query");
+        if (!vector) throw new Error("The embedder returned no vector.");
+        return vector;
+      },
     },
     httpPort,
   );
@@ -247,20 +254,21 @@ async function main() {
   embedder.embed(["warm-up"], "query").catch((err) => console.error("e5 warm-up failed:", err));
   // Keep the meaning indexes loaded: a cold Chroma collection answers its first query in more than the web's 3 s, and
   // the web then says search by meaning (and "Ask the record") isn't available. One small search now and every 10 min.
+  // (Chroma only: with the vectors in Postgres there is nothing to keep loaded.)
   const warmMeaning = () => {
     searchSpeechMeaning(meaning, "orçamento", 1).catch(() => {}); // index missing: the web already shows word matches
     void warmRecordIndexes(meaning);
   };
-  warmMeaning();
-  const warmTimer = setInterval(warmMeaning, 10 * 60_000);
-  warmTimer.unref();
+  const warmTimer = store === "chroma" ? setInterval(warmMeaning, 10 * 60_000) : undefined;
+  warmTimer?.unref();
+  if (store === "chroma") warmMeaning();
 
   let stopping = false;
   const shutdown = async () => {
     if (stopping) return;
     stopping = true;
     try {
-      clearInterval(warmTimer);
+      if (warmTimer) clearInterval(warmTimer);
       http.close();
       await boss.stop({ graceful: true, timeout: 8000 });
       await askCheckpointer.end();

@@ -11,7 +11,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { ChromaClient } from "chromadb";
 import { sql } from "drizzle-orm";
-import { phraseTerms, rrf, typedPhrase } from "@digestor/core";
+import { phraseTerms, rrf, typedPhrase, vectorStoreFrom } from "@digestor/core";
 import { createDb, speechKeysByWords } from "@digestor/core/server";
 import { createE5Embedder } from "../src/search/embed.js";
 import { searchSpeechMeaning } from "../src/monitor/embedSpeeches.js";
@@ -37,7 +37,7 @@ const golden = JSON.parse(readFileSync(goldenFile, "utf8")) as Golden;
 const { db, close } = createDb(process.env.DATABASE_URL!);
 const chromaUrl = new URL(process.env.CHROMA_URL ?? "http://localhost:8000");
 const chroma = new ChromaClient({ host: chromaUrl.hostname, port: Number(chromaUrl.port || 80), ssl: chromaUrl.protocol === "https:" });
-const deps = { db, chroma, embedder: createE5Embedder() };
+const deps = { db, chroma, embedder: createE5Embedder(), store: vectorStoreFrom(process.env) };
 
 const id = (r: SpeechId) => `${r.externalId}@${r.startsAt}@${r.phase ?? ""}${r.n ? `#${r.n}` : ""}`;
 const ids = await db.execute<{

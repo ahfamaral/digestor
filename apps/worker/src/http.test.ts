@@ -3,6 +3,7 @@ import type { Server } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { startHttpServer, type HttpDeps } from "./http.js";
 import { MeaningIndexMissingError } from "./monitor/embedSpeeches.js";
+import { E5_MODEL, FakeEmbedder } from "./search/embed.js";
 
 let server: Server | undefined;
 /** Speech keys as `speechKey()` stores them (deputy, start minute, 10 hex characters; ":n" for a repeated text). */
@@ -18,6 +19,7 @@ async function start(over: Partial<HttpDeps> = {}) {
     search: vi.fn(async () => [{ speechKey: "1:2026-03-01T10:00:abc", score: 0.9 }]),
     passages: vi.fn(async () => [{ speechKey: "1:2026-03-01T10:00:abc", sentences: ["Uma frase."], score: 0.8 }]),
     searchRecords: vi.fn(async () => [{ id: "2643915-8", score: 0.85 }]),
+    embed: async (q: string) => (await new FakeEmbedder().embed([q], "query"))[0]!,
     ...over,
   };
   server = startHttpServer(deps, 0, "127.0.0.1");
@@ -29,6 +31,25 @@ async function start(over: Partial<HttpDeps> = {}) {
 }
 
 describe("worker HTTP", () => {
+  it("POST /monitor/embed: the question's vector (384 numbers) and the model; q trimmed and cut at 500", async () => {
+    const { deps, post } = await start({ embed: vi.fn(async () => Array.from({ length: 384 }, () => 0.5)) });
+    const res = await post("/monitor/embed", { q: `  ${"a".repeat(600)}  ` });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { vector: number[]; model: string };
+    expect(body.vector).toHaveLength(384);
+    expect(body.model).toBe(E5_MODEL);
+    expect(deps.embed).toHaveBeenLastCalledWith("a".repeat(500));
+  });
+
+  it("POST /monitor/embed: 400 for an empty q, 503 when the embedder throws", async () => {
+    const { post } = await start({ embed: vi.fn(async () => { throw new Error("model gone"); }) });
+    expect((await post("/monitor/embed", { q: "   " })).status).toBe(400);
+    expect((await post("/monitor/embed", {})).status).toBe(400);
+    const res = await post("/monitor/embed", { q: "saúde" });
+    expect(res.status).toBe(503);
+    expect(await res.json()).toHaveProperty("error");
+  });
+
   it("GET /health answers ok", async () => {
     const { base } = await start();
     const res = await fetch(`${base}/health`);

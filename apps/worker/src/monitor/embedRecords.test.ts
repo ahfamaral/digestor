@@ -30,7 +30,7 @@ function deps(): RecordDeps & { embedder: FakeEmbedder } {
     collections.push(n);
     return n;
   };
-  return { db, chroma, embedder: new FakeEmbedder(), collection: name(), collections: { roll_call: name(), bill: name() } };
+  return { db, chroma, embedder: new FakeEmbedder(), collection: name(), collections: { roll_call: name(), bill: name() }, store: "chroma" };
 }
 const rollCall = (id: string, date: string, description: string, billSummary = ""): RollCallInput => ({
   id, date, registeredAt: null, description, yes: 1, no: 1, other: 0, billId: null, billLabel: billSummary ? "PL 1/2026" : null, billSummary,
@@ -83,6 +83,42 @@ describe("embedRecords (real Chroma, FakeEmbedder)", () => {
     expect(await embedMonitor(d, 5)).toEqual({
       speeches: { added: 0, removed: 0 }, rollCalls: { added: 1, removed: 0 }, bills: { added: 1, removed: 0 },
     });
+  });
+});
+
+describe("embedRecords writes Chroma and Postgres", () => {
+  it("both hold the same records, with the text's hash, embedded once per text", async () => {
+    const d = deps();
+    await upsertRollCalls(db, [rollCall("1-1", "2026-03-01", "Aprovado.", "Dispõe sobre X."), rollCall("2-1", "2026-04-01", "Rejeitado.")]);
+    await embedRecords(d, "roll_call");
+    const col = await chroma.getCollection({ name: d.collections!.roll_call! });
+    expect((await col.get({ include: [] })).ids.sort()).toEqual(["1-1", "2-1"]);
+    const v = await db.execute<{ id: string; dims: number }>(sql`select id, vector_dims(embedding) as dims from parl_record_vectors where kind = 'roll_call' order by id`);
+    expect(v.rows).toEqual([{ id: "1-1", dims: 384 }, { id: "2-1", dims: 384 }]);
+    const e = await db.execute<{ n: number }>(sql`select count(*)::int as n from parl_record_embeddings where kind = 'roll_call' and hash is not null`);
+    expect(e.rows[0]!.n).toBe(2);
+    expect(d.embedder.calls.filter((c) => c.kind === "passage").flatMap((c) => c.texts)).toHaveLength(2);
+    // a removed record loses its vector too
+    await db.execute(sql`DELETE FROM parl_roll_calls WHERE id = '1-1'`);
+    expect(await embedRecords(d, "roll_call")).toEqual({ added: 0, removed: 1 });
+    const left = await db.execute<{ id: string }>(sql`select id from parl_record_vectors where kind = 'roll_call'`);
+    expect(left.rows).toEqual([{ id: "2-1" }]);
+  });
+
+  it("Chroma down: nothing is recorded; the next run adds the records", async () => {
+    const d = deps();
+    await upsertRollCalls(db, [rollCall("1-1", "2026-03-01", "Aprovado.")]);
+    const real = await chroma.getOrCreateCollection({ name: d.collections!.roll_call!, embeddingFunction: null });
+    const broken = {
+      ...d,
+      chroma: { getOrCreateCollection: async () => ({ ...real, upsert: async () => { throw new Error("chroma is down"); } }) } as unknown as ChromaClient,
+    };
+    await expect(embedRecords(broken, "roll_call")).rejects.toThrow("chroma is down");
+    const n = async (t: string) => (await db.execute<{ n: number }>(sql`select count(*)::int as n from ${sql.raw(t)}`)).rows[0]!.n;
+    expect(await n("parl_record_embeddings")).toBe(0);
+    expect(await n("parl_record_vectors")).toBe(0);
+    expect(await embedRecords(d, "roll_call")).toEqual({ added: 1, removed: 0 });
+    expect(await n("parl_record_vectors")).toBe(1);
   });
 });
 

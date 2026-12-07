@@ -2,11 +2,12 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { RecordKind } from "@digestor/core/server";
 import { MeaningIndexMissingError, type MeaningHit, type Passage } from "./monitor/embedSpeeches.js";
 import type { RecordHit } from "./monitor/embedRecords.js";
+import { E5_MODEL } from "./search/embed.js";
 
 /**
  * The worker's internal HTTP endpoint (node:http, no auth): never published beyond the host's loopback (dev) or the
  * compose network (prod, where the web app reaches it at http://worker:8790). It serves the monitor's search by meaning,
- * which needs the e5 model and Chroma the worker already holds. Every failure answers JSON (503 when the search
+ * which needs the e5 model and Chroma the worker already holds (and the question's vector, `/monitor/embed`). Every failure answers JSON (503 when the search
  * itself fails); nothing here can crash the worker.
  */
 export type HttpDeps = {
@@ -14,6 +15,8 @@ export type HttpDeps = {
   passages(q: string, speechKeys: string[], perSpeech: number): Promise<Passage[]>;
   /** A deputy's own roll calls or bills (`ids`, already filtered by the web app) ranked by meaning. */
   searchRecords(kind: RecordKind, q: string, ids: string[], k: number): Promise<RecordHit[]>;
+  /** The question's vector (the model's "query: " side), for the web app to score stored vectors in Postgres. */
+  embed(q: string): Promise<number[]>;
 };
 
 export const DEFAULT_HTTP_PORT = 8790;
@@ -99,6 +102,10 @@ export function createHttpHandler(deps: HttpDeps): (req: IncomingMessage, res: S
         if (err instanceof MeaningIndexMissingError) throw new HttpError(404, "This search by meaning isn't built yet.");
         throw err;
       }
+    }
+    if (req.method === "POST" && path === "/monitor/embed") {
+      const q = query(await readJson(req));
+      return send(res, 200, { vector: await deps.embed(q), model: E5_MODEL });
     }
     if (req.method === "POST" && path === "/monitor/passages") {
       const body = await readJson(req);

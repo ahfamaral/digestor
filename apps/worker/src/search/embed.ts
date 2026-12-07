@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { EMBEDDING_DIMENSIONS } from "@digestor/core";
 
 export interface Embedder {
   /** One normalised vector per text. e5 models want "passage: " on indexed text and "query: " on questions. */
@@ -41,7 +42,11 @@ export function createE5Embedder(): Embedder {
   };
 }
 
-/** Deterministic 8-dim unit vector from a hash of the text: identical text gives an identical vector. */
+/**
+ * Deterministic unit vector from a hash of the text: identical text gives an identical vector. Eight numbers from the
+ * hash, padded with zeros up to `EMBEDDING_DIMENSIONS` so Postgres' `vector(384)` columns take it; the zeros change no
+ * similarity.
+ */
 export class FakeEmbedder implements Embedder {
   readonly calls: { texts: string[]; kind: "passage" | "query" }[] = [];
   async embed(texts: string[], kind: "passage" | "query"): Promise<number[][]> {
@@ -50,7 +55,8 @@ export class FakeEmbedder implements Embedder {
       const h = createHash("sha256").update(t).digest();
       const v = Array.from({ length: 8 }, (_, i) => h[i]! - 127.5);
       const norm = Math.hypot(...v) || 1;
-      return v.map((x) => x / norm);
+      const unit = v.map((x) => x / norm);
+      return [...unit, ...new Array<number>(EMBEDDING_DIMENSIONS - unit.length).fill(0)];
     });
   }
 }

@@ -1,14 +1,15 @@
 import type { ChromaClient, Collection } from "chromadb";
-import { SPEECH_HEADER_PATTERN } from "@digestor/core";
+import { SPEECH_HEADER_PATTERN, type VectorStore } from "@digestor/core";
 import {
-  forgetEmbeddings, markEmbedded, orphanEmbeddings, speechesToEmbed, speechTextsByKeys, type Db,
+  forgetEmbeddings, orphanEmbeddings, saveSpeechChunks, speechChunksByKeys, speechesToEmbed, speechTextsByKeys, type Db, type SpeechChunks,
 } from "@digestor/core/server";
-import type { Embedder } from "../search/embed.js";
+import { E5_MODEL, type Embedder } from "../search/embed.js";
 
 /**
  * The monitor's meaning index: the Câmara's speeches (official text, or the official summary while the text is not
- * published) in chunks of whole sentences, embedded with the local e5 model into one Chroma collection. The search
- * only finds and ranks official text; nothing here writes text.
+ * published) in chunks of whole sentences, embedded with the local e5 model. The vectors are written to a Chroma
+ * collection and to Postgres (`parl_speech_chunks`, pgvector); `store` decides which of the two the reads use. The
+ * search only finds and ranks official text; nothing here writes text.
  */
 export const MONITOR_COLLECTION = "monitor_camara_speeches";
 export const MONITOR_EMBED_QUEUE = "monitor.embed";
@@ -27,7 +28,7 @@ export const MAX_CHUNK_CHARS = 1000;
 const SPEECH_BATCH = 32;
 const CHROMA_BATCH = 200;
 
-export type MeaningDeps = { db: Db; chroma: ChromaClient; embedder: Embedder; collection?: string };
+export type MeaningDeps = { db: Db; chroma: ChromaClient; embedder: Embedder; store: VectorStore; collection?: string };
 export type MeaningHit = { speechKey: string; score: number };
 export type Passage = { speechKey: string; sentences: string[]; score: number };
 
@@ -145,8 +146,8 @@ function slices<T>(rows: T[], size: number): T[][] {
 /**
  * Brings the index up to date: deletes the chunks of keys no speech has any more (a revised text gets a new key),
  * then embeds speeches not in the index yet, newest first (`max`: at most that many this run). Safe to rerun after a
- * crash: chunk ids are `${speechKey}#${i}` (upsert), and a speech is recorded only after its chunks are stored.
- * `added`/`removed` count speeches.
+ * crash: chunk ids are `${speechKey}#${i}` (upsert), and a speech is recorded only after its chunks are stored in
+ * Chroma and then in Postgres (one transaction with the record). `added`/`removed` count speeches.
  */
 export async function embedSpeeches(d: MeaningDeps, opts: { max?: number } = {}): Promise<{ added: number; removed: number }> {
   const max = opts.max ?? Number.POSITIVE_INFINITY;
@@ -154,7 +155,7 @@ export async function embedSpeeches(d: MeaningDeps, opts: { max?: number } = {})
   const orphans = await orphanEmbeddings(d.db);
   for (const part of slices(orphans, 100)) {
     await col.delete({ where: { speechKey: { $in: part } } });
-    await forgetEmbeddings(d.db, part);
+    await forgetEmbeddings(d.db, part); // the Postgres chunks go by cascade
   }
   let added = 0;
   while (added < max) {
@@ -175,10 +176,10 @@ export async function embedSpeeches(d: MeaningDeps, opts: { max?: number } = {})
         metadatas: part.map((r) => r.meta),
       });
     }
-    const per = new Map<string, number>();
-    for (const r of rows) per.set(r.meta.speechKey, (per.get(r.meta.speechKey) ?? 0) + 1);
     // a speech whose text has no sentence (a bare header) is recorded with 0 chunks, so it is not picked again
-    await markEmbedded(d.db, todo.map((s) => ({ speechKey: s.speechKey, chunks: per.get(s.speechKey) ?? 0 })));
+    const per = new Map<string, SpeechChunks>(todo.map((s) => [s.speechKey, { speechKey: s.speechKey, chunks: [] }]));
+    for (const [i, r] of rows.entries()) per.get(r.meta.speechKey)!.chunks.push({ text: r.text, embedding: vectors[i]! });
+    await saveSpeechChunks(d.db, [...per.values()], E5_MODEL);
     added += todo.length;
   }
   return { added, removed: orphans.length };
@@ -213,7 +214,7 @@ export const MAX_FLY_CHUNKS = 200;
 const dot = (a: number[], b: number[]) => a.reduce((s, v, i) => s + v * (b[i] ?? 0), 0);
 
 /**
- * The passages of these speeches closest to the query: each speech's chunks scored against it, the best `perSpeech`
+ * The passages of these speeches closest to the query (their chunks read from the configured store): each speech's chunks scored against it, the best `perSpeech`
  * of each, as sentences, best first. Speeches not in the index yet (published since the last run) are chunked and
  * embedded on the fly, at most `MAX_FLY_CHUNKS` chunks per call (a speech's later chunks beyond that are not scored);
  * unknown keys are skipped.
@@ -223,15 +224,19 @@ export async function speechPassages(d: MeaningDeps, q: string, keys: string[], 
   const [qv] = await d.embedder.embed([q], "query");
   if (!qv) return [];
   const byKey = new Map<string, { text: string; vector: number[] }[]>();
-  const col = await open(d);
-  if (col) {
-    const got = await col.get({ where: { speechKey: { $in: keys } }, include: ["documents", "metadatas", "embeddings"] });
-    for (const [i, meta] of got.metadatas.entries()) {
-      const key = meta?.speechKey;
-      const text = got.documents[i];
-      const vector = got.embeddings[i];
-      if (typeof key !== "string" || !text || !vector) continue;
-      byKey.set(key, [...(byKey.get(key) ?? []), { text, vector: Array.from(vector) }]);
+  if (d.store === "postgres") {
+    for (const c of await speechChunksByKeys(d.db, keys)) byKey.set(c.speechKey, [...(byKey.get(c.speechKey) ?? []), { text: c.text, vector: c.embedding }]);
+  } else {
+    const col = await open(d);
+    if (col) {
+      const got = await col.get({ where: { speechKey: { $in: keys } }, include: ["documents", "metadatas", "embeddings"] });
+      for (const [i, meta] of got.metadatas.entries()) {
+        const key = meta?.speechKey;
+        const text = got.documents[i];
+        const vector = got.embeddings[i];
+        if (typeof key !== "string" || !text || !vector) continue;
+        byKey.set(key, [...(byKey.get(key) ?? []), { text, vector: Array.from(vector) }]);
+      }
     }
   }
   const missing = keys.filter((k) => !byKey.has(k));
@@ -248,5 +253,6 @@ export async function speechPassages(d: MeaningDeps, q: string, keys: string[], 
     const scored = chunks.map((c) => ({ speechKey, sentences: splitSentences(c.text), score: dot(qv, c.vector) }));
     out.push(...scored.sort((a, b) => b.score - a.score).slice(0, perSpeech));
   }
-  return out.sort((a, b) => b.score - a.score);
+  // equal scores (the same chunk text twice) come out in key order, whichever store the chunks were read from
+  return out.sort((a, b) => b.score - a.score || a.speechKey.localeCompare(b.speechKey));
 }

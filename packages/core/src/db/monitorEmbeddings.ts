@@ -2,7 +2,7 @@ import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { Db } from "./client.ts";
 import { parlRecordEmbeddings, parlSpeechEmbeddings } from "./schema.ts";
 
-// Bookkeeping of the monitor's meaning index (`parl_speech_embeddings`); the vectors themselves live in Chroma.
+// Bookkeeping of the monitor's meaning index (`parl_speech_embeddings`); the vectors are stored beside it, in Chroma and in Postgres (`monitorVectors.ts`).
 
 export type SpeechText = { speechKey: string; text: string; summary: string };
 /** `memberId`: `parl_members.id`; `startsAt`: Brasília local time, "YYYY-MM-DDTHH:MM". */

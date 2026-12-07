@@ -1,10 +1,12 @@
 import type { Collection } from "chromadb";
-import { forgetRecordEmbeddings, markRecordsEmbedded, orphanRecordEmbeddings, recordsToEmbed, type RecordKind } from "@digestor/core/server";
+import { forgetRecordEmbeddings, orphanRecordEmbeddings, recordsToEmbed, saveRecordVectors, type RecordKind } from "@digestor/core/server";
+import { E5_MODEL } from "../search/embed.js";
 import { embedSpeeches, MeaningIndexMissingError, type MeaningDeps } from "./embedSpeeches.js";
 
 /**
- * Roll calls and bills in the meaning index, each its own Chroma collection: one short official text per record (a roll
- * call: bill label, bill summary and what was voted; a bill: label and summary), one vector each, no chunks. The deputy
+ * Roll calls and bills in the meaning index, each its own Chroma collection and also in Postgres (`parl_record_vectors`):
+ * one short official text per record (a roll call: bill label, bill summary and what was voted; a bill: label and
+ * summary), one vector each, no chunks. The deputy
  * page's vote and bill text boxes rank a deputy's own records with it; nothing here writes text.
  */
 export const RECORD_COLLECTIONS: Record<RecordKind, string> = { roll_call: "monitor_camara_rollcalls", bill: "monitor_camara_bills" };
@@ -32,7 +34,7 @@ function slices<T>(rows: T[], size: number): T[][] {
 /**
  * Brings one kind's collection up to date: deletes the vectors of records gone (or a bill that lost its summary), then
  * embeds records not in it yet or whose text changed (the stored md5 differs), newest first, at most `max`. Safe to
- * rerun after a crash: the id is the record's id (upsert), and a record is recorded only after its vector is stored.
+ * rerun after a crash: the id is the record's id (upsert), and a record is recorded only after its vector is stored in Chroma and then in Postgres (one transaction with the record).
  */
 export async function embedRecords(d: RecordDeps, kind: RecordKind, opts: { max?: number } = {}): Promise<Counts> {
   const max = opts.max ?? Number.POSITIVE_INFINITY;
@@ -40,7 +42,7 @@ export async function embedRecords(d: RecordDeps, kind: RecordKind, opts: { max?
   const orphans = await orphanRecordEmbeddings(d.db, kind);
   for (const part of slices(orphans, 500)) {
     await col.delete({ ids: part });
-    await forgetRecordEmbeddings(d.db, kind, part);
+    await forgetRecordEmbeddings(d.db, kind, part); // the Postgres vectors go by cascade
   }
   let added = 0;
   while (added < max) {
@@ -49,7 +51,7 @@ export async function embedRecords(d: RecordDeps, kind: RecordKind, opts: { max?
     const vectors = await d.embedder.embed(todo.map((r) => r.text.slice(0, MAX_RECORD_CHARS)), "passage");
     if (vectors.length !== todo.length) throw new Error("The embedder returned the wrong number of vectors.");
     await col.upsert({ ids: todo.map((r) => r.id), embeddings: vectors, documents: todo.map((r) => r.text), metadatas: todo.map((r) => ({ date: r.date })) });
-    await markRecordsEmbedded(d.db, kind, todo);
+    await saveRecordVectors(d.db, kind, todo.map((r, i) => ({ id: r.id, hash: r.hash, embedding: vectors[i]! })), E5_MODEL);
     added += todo.length;
   }
   return { added, removed: orphans.length };

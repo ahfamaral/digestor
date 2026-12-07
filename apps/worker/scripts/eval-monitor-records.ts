@@ -15,7 +15,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { ChromaClient } from "chromadb";
 import { sql } from "drizzle-orm";
-import { fuseRecords, phraseTerms, RECORD_MEANING, typedPhrase } from "@digestor/core";
+import { fuseRecords, phraseTerms, RECORD_MEANING, typedPhrase, vectorStoreFrom } from "@digestor/core";
 import { createDb, getMember, memberBillIds, memberVoteIds } from "@digestor/core/server";
 import { createE5Embedder } from "../src/search/embed.js";
 import { searchRecordMeaning } from "../src/monitor/embedRecords.js";
@@ -36,7 +36,7 @@ const golden = JSON.parse(readFileSync(goldenFile, "utf8")) as Golden;
 const { db, close } = createDb(process.env.DATABASE_URL!);
 const chromaUrl = new URL(process.env.CHROMA_URL ?? "http://localhost:8000");
 const chroma = new ChromaClient({ host: chromaUrl.hostname, port: Number(chromaUrl.port || 80), ssl: chromaUrl.protocol === "https:" });
-const deps = { db, chroma, embedder: createE5Embedder() };
+const deps = { db, chroma, embedder: createE5Embedder(), store: vectorStoreFrom(process.env) };
 
 const recall = (top: string[], rel: Set<string>) => (rel.size ? new Set(top.filter((k) => rel.has(k))).size / rel.size : 0);
 const rr = (top: string[], rel: Set<string>) => {

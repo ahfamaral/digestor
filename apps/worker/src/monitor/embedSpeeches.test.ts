@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { ChromaClient } from "chromadb";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { createDb, replaceSpeechWindow, upsertMembers, type Db, type SpeechInput } from "@digestor/core/server";
-import { FakeEmbedder } from "../search/embed.js";
+import { createDb, replaceSpeechWindow, speechChunksByKeys, upsertMembers, type Db, type SpeechInput } from "@digestor/core/server";
+import { E5_MODEL, FakeEmbedder } from "../search/embed.js";
 import {
   chunkSpeech, embedSpeeches, MAX_FLY_CHUNKS, MeaningIndexMissingError, searchSpeechMeaning, speechPassages, splitSentences, type MeaningDeps,
 } from "./embedSpeeches.js";
@@ -78,7 +78,7 @@ beforeEach(async () => {
 function deps(): MeaningDeps & { embedder: FakeEmbedder } {
   const collection = `test_monitor_${randomUUID().replaceAll("-", "")}`;
   collections.push(collection);
-  return { db, chroma, embedder: new FakeEmbedder(), collection };
+  return { db, chroma, embedder: new FakeEmbedder(), collection, store: "chroma" };
 }
 const speech = (startsAt: string, text: string, summary = ""): SpeechInput => ({ startsAt, phase: null, kind: null, summary, text, keywords: "" });
 const longText = (tag: string) => Array.from({ length: 30 }, (_, i) => `${tag} ${sentence(i)}`).join(" ");
@@ -130,6 +130,70 @@ describe("embedSpeeches (real Chroma, FakeEmbedder)", () => {
   });
 });
 
+describe("embedSpeeches writes Chroma and Postgres", () => {
+  it("both hold the same texts, and the embedder ran once per text", async () => {
+    const d = deps();
+    const { rows } = await seed([
+      { startsAt: "2026-03-01T10:00", text: longText("Saúde") },
+      { startsAt: "2026-03-02T10:00", text: "", summary: "Só o sumário publicado." },
+    ]);
+    await embedSpeeches(d);
+    const texts = [...chunkSpeech(longText("Saúde")), "Só o sumário publicado."];
+    const col = await chroma.getCollection({ name: d.collection! });
+    expect((await col.get({ include: ["documents"] })).documents.sort()).toEqual([...texts].sort());
+    const stored = await speechChunksByKeys(db, rows.map((r) => r.speech_key));
+    expect(stored.map((c) => c.text).sort()).toEqual([...texts].sort());
+    expect(stored[0]!.embedding).toHaveLength(384);
+    const m = await db.execute<{ n: number }>(sql`select count(*)::int as n from parl_speech_chunks where model = ${E5_MODEL}`);
+    expect(m.rows[0]!.n).toBe(texts.length);
+    expect(d.embedder.calls.filter((c) => c.kind === "passage").flatMap((c) => c.texts).sort()).toEqual([...texts].sort());
+  });
+
+  it("Chroma down: the run throws and nothing is recorded; the next run adds the speech", async () => {
+    const d = deps();
+    const { rows } = await seed([{ startsAt: "2026-03-01T10:00", text: "Um discurso curto." }]);
+    const real = await chroma.getOrCreateCollection({ name: d.collection!, embeddingFunction: null });
+    const broken = {
+      ...d,
+      chroma: {
+        getOrCreateCollection: async () => ({ ...real, upsert: async () => { throw new Error("chroma is down"); } }),
+      } as unknown as ChromaClient,
+    };
+    await expect(embedSpeeches(broken)).rejects.toThrow("chroma is down");
+    const key = rows[0]!.speech_key;
+    const count = async (table: string) =>
+      (await db.execute<{ n: number }>(sql`select count(*)::int as n from ${sql.raw(table)} where speech_key = ${key}`)).rows[0]!.n;
+    expect(await count("parl_speech_embeddings")).toBe(0);
+    expect(await count("parl_speech_chunks")).toBe(0);
+    expect(await embedSpeeches(d)).toEqual({ added: 1, removed: 0 });
+    expect(await count("parl_speech_embeddings")).toBe(1);
+    expect(await count("parl_speech_chunks")).toBe(1);
+  });
+
+  it("a speech that is only its header ends with 0 chunks, and a second run adds nothing", async () => {
+    const d = deps();
+    const { rows } = await seed([
+      { startsAt: "2026-03-01T10:00", text: "O SR. CABO GILBERTO SILVA (PL - PB. Pela ordem. Sem revisão do orador.) - " },
+    ]);
+    expect(await embedSpeeches(d)).toEqual({ added: 1, removed: 0 });
+    const e = await db.execute<{ chunks: number }>(sql`select chunks from parl_speech_embeddings where speech_key = ${rows[0]!.speech_key}`);
+    expect(e.rows[0]!.chunks).toBe(0);
+    expect(await speechChunksByKeys(db, [rows[0]!.speech_key])).toEqual([]);
+    expect(await embedSpeeches(d)).toEqual({ added: 0, removed: 0 });
+  });
+
+  it("a revised text's old vectors go with it", async () => {
+    const d = deps();
+    const { memberId, rows } = await seed([{ startsAt: "2026-03-02T10:00", text: "", summary: "Só o sumário publicado." }]);
+    await embedSpeeches(d);
+    await replaceSpeechWindow(db, memberId, "2026-03-02", "2026-03-02", [speech("2026-03-02T10:00", "Agora o texto completo.")]);
+    expect(await embedSpeeches(d)).toEqual({ added: 1, removed: 1 });
+    expect(await speechChunksByKeys(db, [rows[0]!.speech_key])).toEqual([]);
+    const n = await db.execute<{ n: number }>(sql`select count(*)::int as n from parl_speech_chunks`);
+    expect(n.rows[0]!.n).toBe(1);
+  });
+});
+
 describe("searchSpeechMeaning / speechPassages", () => {
   it("one hit per speech (its best chunk), best first, k respected", async () => {
     const d = deps();
@@ -168,6 +232,22 @@ describe("searchSpeechMeaning / speechPassages", () => {
     expect(out.filter((p) => p.speechKey === rows[1]!.speech_key)).toHaveLength(2);
     expect(out.map((p) => p.score)).toEqual([...out.map((p) => p.score)].sort((a, b) => b - a));
     expect(await speechPassages(d, target, [], 3)).toEqual([]);
+  });
+
+  it("passages: the same passages in the same order from either store", async () => {
+    const d = deps();
+    const { rows } = await seed([
+      { startsAt: "2026-03-01T10:00", text: longText("Saúde") },
+      { startsAt: "2026-03-02T10:00", text: longText("Escola") },
+    ]);
+    await embedSpeeches(d);
+    const target = chunkSpeech(rows[0]!.text)[1]!;
+    const keys = rows.map((r) => r.speech_key);
+    const fromChroma = await speechPassages(d, target, keys, 2);
+    const fromPostgres = await speechPassages({ ...d, store: "postgres", chroma: {} as unknown as ChromaClient }, target, keys, 2);
+    expect(fromPostgres.map((p) => [p.speechKey, p.sentences])).toEqual(fromChroma.map((p) => [p.speechKey, p.sentences]));
+    for (const [i, p] of fromPostgres.entries()) expect(p.score).toBeCloseTo(fromChroma[i]!.score, 4);
+    expect(fromPostgres.length).toBe(4);
   });
 
   it("passages embed at most MAX_FLY_CHUNKS chunks on the fly per call", async () => {
