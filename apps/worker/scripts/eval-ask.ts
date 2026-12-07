@@ -13,6 +13,7 @@
 import { readFileSync } from "node:fs";
 import { ChromaClient } from "chromadb";
 import { sql } from "drizzle-orm";
+import { vectorStoreFrom } from "@digestor/core";
 import { createDb, addAskMessage, deleteAskMessages, getAskMessage, getTranscript } from "@digestor/core/server";
 import { OUT_OF_STEPS, runAsk } from "../src/agents/ask.js";
 import { COULDNT_CONFIRM } from "../src/agents/verify.js";
@@ -50,7 +51,7 @@ const chroma = new ChromaClient({
   ssl: chromaUrl.protocol === "https:",
 });
 const embedder = createE5Embedder();
-const search = (id: string, q: string, n: number) => searchTranscript({ chroma, embedder }, id, q, n);
+const search = (id: string, q: string, n: number) => searchTranscript({ db, chroma, embedder, store: vectorStoreFrom(process.env) }, id, q, n);
 const { db, close } = createDb(process.env.DATABASE_URL!);
 
 /**

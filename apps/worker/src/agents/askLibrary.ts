@@ -70,7 +70,7 @@ export type LibraryAskDeps = {
   /** Structured calls on the fast model: the routing call and the verify judge. */
   judge: StructuredLLM;
   search: (sessionId: string, query: string, k: number) => Promise<SearchHit[]>;
-  /** Which of these sessions have a Chroma collection (search index). */
+  /** Which of these sessions have a transcript search index (in the store that is read). */
   indexed: (sessionIds: string[]) => Promise<Set<string>>;
   /** VIDEO_RETENTION_DAYS, for the "none searchable" reply (default 14). */
   retentionDays?: number;

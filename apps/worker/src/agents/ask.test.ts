@@ -408,13 +408,22 @@ describe("runAsk tools", () => {
 
     // The real search against a session that was never indexed (Chroma has no collection).
     const chroma = new ChromaClient({ host: new URL(process.env.CHROMA_URL ?? "http://chroma:8000").hostname, port: 8000 });
-    const realSearch: AskDeps["search"] = (id, q, k) => searchTranscript({ chroma, embedder: new FakeEmbedder() }, id, q, k);
+    const realSearch: AskDeps["search"] = (id, q, k) => searchTranscript({ db, chroma, embedder: new FakeEmbedder(), store: "chroma" }, id, q, k);
     const msg2 = await ask(s.id, "And taxes?");
     const llm2 = new FakeToolLLM([toolStep(call("search_transcript", { query: "taxes" })), answer(SEARCH_UNAVAILABLE)]);
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     await runAsk(depsFor(llm2, realSearch), msg2.id);
     err.mockRestore();
     expect(toolResults(llm2.calls[1]!)[0]).toBe(SEARCH_UNAVAILABLE);
+
+    // The same with Postgres as the store: no chunks for the session is the same outcome.
+    const pgSearch: AskDeps["search"] = (id, q, k) => searchTranscript({ db, chroma, embedder: new FakeEmbedder(), store: "postgres" }, id, q, k);
+    const msg3 = await ask(s.id, "And wages?");
+    const llm3 = new FakeToolLLM([toolStep(call("search_transcript", { query: "wages" })), answer(SEARCH_UNAVAILABLE)]);
+    const err3 = vi.spyOn(console, "error").mockImplementation(() => {});
+    await runAsk(depsFor(llm3, pgSearch), msg3.id);
+    err3.mockRestore();
+    expect(toolResults(llm3.calls[1]!)[0]).toBe(SEARCH_UNAVAILABLE);
   });
 
   it("list_topics and list_moments read the current analysis (filtered, at most 30)", async () => {

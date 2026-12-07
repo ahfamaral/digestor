@@ -112,7 +112,8 @@ async function main() {
   });
   const embedder = createE5Embedder(); // loads the model on first use
 
-  const deps: PipelineDeps = { db, storage, transcriber, llm, media, youtube: { downloadYouTube }, search: { chroma, embedder } };
+  const store = vectorStoreFrom(process.env);
+  const deps: PipelineDeps = { db, storage, transcriber, llm, media, youtube: { downloadYouTube }, search: { db, chroma, embedder, store } };
 
   // `enqueueNames` and `enqueueProxy` are wired once the queue exists (below).
   const ctx: JobContext = { db, deps };
@@ -172,7 +173,7 @@ async function main() {
   await register(QUEUES.askResume, AskResumeJobSchema, (j, attempt) => handleAskResume(askDeps, j, attempt));
   // Ask across videos: read-only (no checkpointer, no sends); the fast model routes and judges.
   const libraryDeps = {
-    db, llm: toolLlm, judge: llm, search: askDeps.search, indexed: (ids: string[]) => indexedSessions(chroma, ids), retentionDays: videoRetentionDays(),
+    db, llm: toolLlm, judge: llm, search: askDeps.search, indexed: (ids: string[]) => indexedSessions(deps.search, ids), retentionDays: videoRetentionDays(),
   };
   await register(QUEUES.askLibrary, LibraryAskJobSchema, (j, attempt) => handleLibraryAsk(libraryDeps, j, attempt));
   await register(QUEUES.translateBriefing, TranslateBriefingJobSchema, (j, attempt) => handleTranslateBriefing({ db, llm }, j, attempt));
@@ -219,7 +220,6 @@ async function main() {
   // Search by meaning: new speeches into the index, revised ones' old chunks out, then new or changed roll calls and
   // bills, at most 2,000 items a run (a backlog catches up over the next days, or at once with
   // scripts/monitor-embed.ts). A throw retries; reruns are safe.
-  const store = vectorStoreFrom(process.env);
   const meaning = { db, chroma, embedder, store };
   await boss.work(MONITOR_EMBED_QUEUE, { batchSize: 1 }, async () => {
     const out = await embedMonitor(meaning, MONITOR_EMBED_MAX_PER_RUN);

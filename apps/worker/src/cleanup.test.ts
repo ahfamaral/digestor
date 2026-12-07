@@ -7,7 +7,7 @@ import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
 import { emptyCheckpoint } from "@langchain/langgraph";
 import { sql } from "drizzle-orm";
 import { OWNER_ID } from "@digestor/core";
-import { LocalStorage, addAskMessage, createAuthSession, createDb, createUser, createSession, deleteSession, ensurePipelineRun, getPipelineRun, getSession, pipelineRuns, startAnalysisVersion, updateSession, type Db, type Stage } from "@digestor/core/server";
+import { LocalStorage, addAskMessage, createAuthSession, createDb, createUser, createSession, deleteSession, replaceTranscriptChunks, ensurePipelineRun, getPipelineRun, getSession, pipelineRuns, startAnalysisVersion, updateSession, type Db, type Stage } from "@digestor/core/server";
 import type { ChromaClient } from "chromadb";
 import { collectionName } from "./search/index.js";
 import { runDailyCleanup, runVideoRetention, videoRetentionDays, type DailyCleanupDeps } from "./cleanup.js";
@@ -265,6 +265,33 @@ d("runVideoRetention", () => {
     expect(priv.at("original.mp4")).toBe(false);
     expect(await hasRunRow(priv.id)).toBe(false);
     expect((await getSession(db, priv.id))?.videoDeletedAt).toBeInstanceOf(Date);
+  });
+
+  it("retention deletes the Postgres chunks of an expired private session (no Chroma needed), keeps a public one's; a Chroma failure keeps them gone and retries", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const chunks = async (id: string) => Number((await db.execute<{ n: string }>(sql`select count(*) as n from transcript_chunks where session_id = ${id}`)).rows[0]!.n);
+      const vec = Array.from({ length: 384 }, (_, i) => (i === 0 ? 1 : 0));
+      const put = (id: string) => replaceTranscriptChunks(db, id, [{ text: "t", startMs: 0, endMs: 1, speakers: ["A"], embedding: vec }], "m");
+      const demo = await seed(30, "ready");
+      await updateSession(db, demo.id, { isPublic: true });
+      const priv = await seed(30, "ready");
+      await put(demo.id);
+      await put(priv.id);
+      expect((await runVideoRetention(deps(), 14)).removed).toBe(1);
+      expect(await chunks(priv.id)).toBe(0);
+      expect(await chunks(demo.id)).toBe(1);
+
+      const later = await seed(31, "ready");
+      await put(later.id);
+      const down = { deleteCollection: async () => Promise.reject(new Error("chroma down")) } as unknown as ChromaClient;
+      expect((await runVideoRetention({ ...deps(), chroma: down }, 14)).removed).toBe(0);
+      expect(await chunks(later.id)).toBe(0); // Postgres went first
+      expect((await getSession(db, later.id))?.videoDeletedAt).toBeNull();
+      expect((await runVideoRetention(deps(), 14)).removed).toBe(1); // running again is harmless
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it("the daily clean-up purges expired sign-ins and keeps live ones", async () => {

@@ -72,7 +72,7 @@ export type AskDeps = {
   llm: ToolLLM;
   /** The structured LLM (fast model) that judges cited sentences before an answer is final (verify.ts). */
   judge: StructuredLLM;
-  /** `searchTranscript` bound to Chroma + the embedder; throws when the session has no index. */
+  /** `searchTranscript` bound to the configured store (Chroma or Postgres) + the embedder; throws when the session has no index. */
   search: (sessionId: string, query: string, k: number) => Promise<SearchHit[]>;
   /**
    * Where the graph keeps each answer's thread (the worker: PostgresSaver in schema `ask_graph`). Without one, a

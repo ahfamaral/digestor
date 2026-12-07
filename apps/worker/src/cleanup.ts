@@ -25,7 +25,7 @@ const PROCESSING_STAGES: ReadonlySet<Stage> = new Set<Stage>([
 export type CleanupDeps = {
   db: Db;
   storage: Pick<LocalStorage, "removeVideoFiles">;
-  /** Transcript search index; its collection goes with the video (best effort). */
+  /** Transcript search index: the Postgres chunks always go with the video; Chroma's collection too when it is given. */
   chroma?: ChromaClient;
 };
 
@@ -46,14 +46,12 @@ export async function runVideoRetention(deps: CleanupDeps, days: number): Promis
       await deletePipelineRun(deps.db, session.id);
       // Ask's paused answers keep transcript text in their LangGraph checkpoints: they go with the index.
       await deleteAskThreads(deps.db, session.id);
-      if (deps.chroma) {
-        try {
-          await deleteSessionIndex(deps.chroma, session.id);
-        } catch (err) {
-          // Chroma down: leave `videoDeletedAt` unset so the next run deletes the index (the steps above are idempotent).
-          console.error(`cleanup: could not delete the search index of session ${session.id}; the next run tries again`, err);
-          continue;
-        }
+      try {
+        await deleteSessionIndex(deps, session.id);
+      } catch (err) {
+        // Chroma down: leave `videoDeletedAt` unset so the next run deletes the index (the steps above are idempotent).
+        console.error(`cleanup: could not delete the search index of session ${session.id}; the next run tries again`, err);
+        continue;
       }
       await updateSession(deps.db, session.id, { videoDeletedAt: new Date() });
       removed++;

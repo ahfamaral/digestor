@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { ChromaClient } from "chromadb";
 import { afterAll, describe, expect, it } from "vitest";
-import type { Word } from "@digestor/core";
+import { sql } from "drizzle-orm";
+import { OWNER_ID, type Word } from "@digestor/core";
+import { VectorsMissingError, createDb, createSession, deleteSession } from "@digestor/core/server";
 import { FakeEmbedder } from "./embed.js";
 import { chunkTranscript, collectionName, deleteSessionIndex, indexSession, indexedSessions, searchTranscript } from "./index.js";
 
@@ -39,31 +41,39 @@ describe("chunkTranscript", () => {
 });
 
 const chroma = new ChromaClient({ host: new URL(process.env.CHROMA_URL ?? "http://chroma:8000").hostname, port: 8000 });
+const { db, close } = createDb(process.env.TEST_DATABASE_URL!);
 const created: string[] = [];
-const newSession = () => {
-  const id = randomUUID();
-  created.push(id);
-  return id;
+/** A real session row: the Postgres chunks reference it. */
+const newSession = async () => {
+  const s = await createSession(db, { title: "t", source: "upload", ownerId: OWNER_ID });
+  created.push(s.id);
+  return s.id;
 };
 afterAll(async () => {
-  for (const id of created) await deleteSessionIndex(chroma, id).catch(() => undefined);
+  for (const id of created) await deleteSessionIndex({ db, chroma }, id).catch(() => undefined);
+  for (const id of created) await deleteSession(db, id).catch(() => undefined);
+  await close();
 });
 
-describe("indexSession / searchTranscript (real Chroma, FakeEmbedder)", () => {
-  const deps = { chroma, embedder: new FakeEmbedder() };
+describe("indexSession / searchTranscript (real Chroma and Postgres, FakeEmbedder)", () => {
+  const embedder = new FakeEmbedder();
+  const deps = { db, chroma, embedder, store: "chroma" as const };
+  const pgDeps = { ...deps, store: "postgres" as const };
+  const chunkCount = async (id: string) => Number((await db.execute<{ n: string }>(sql`select count(*) as n from transcript_chunks where session_id = ${id}`)).rows[0]!.n);
 
-  it("indexSession is idempotent", async () => {
-    const id = newSession();
+  it("indexSession is idempotent and both stores hold the same chunks", async () => {
+    const id = await newSession();
     const words = talk(40);
     const n = await indexSession(deps, id, words);
     expect(n).toBe(chunkTranscript(words).length);
     expect(await indexSession(deps, id, words)).toBe(n);
     const col = await chroma.getCollection({ name: collectionName(id) });
     expect(await col.count()).toBe(n);
+    expect(await chunkCount(id)).toBe(n);
   });
 
   it("searchTranscript returns the closest chunk first", async () => {
-    const id = newSession();
+    const id = await newSession();
     const words = talk(60);
     await indexSession(deps, id, words);
     const target = chunkTranscript(words)[1]!;
@@ -74,17 +84,56 @@ describe("indexSession / searchTranscript (real Chroma, FakeEmbedder)", () => {
     expect(hits[0]!.score).toBeGreaterThan(hits[1]!.score);
   });
 
-  it("indexedSessions keeps only the sessions that have a collection", async () => {
-    const id = newSession();
-    await indexSession(deps, id, talk(20));
-    const missing = randomUUID();
-    expect(await indexedSessions(chroma, [missing, id])).toEqual(new Set([id]));
-    await deleteSessionIndex(chroma, id);
-    expect(await indexedSessions(chroma, [id])).toEqual(new Set());
+  it("searchTranscript gives the same hits from both stores", async () => {
+    const id = await newSession();
+    const words = talk(60, (i) => (i < 30 ? "A" : "B"));
+    await indexSession(deps, id, words);
+    const query = chunkTranscript(words)[2]!.text;
+    const fromChroma = await searchTranscript(deps, id, query, 4);
+    const fromPostgres = await searchTranscript(pgDeps, id, query, 4);
+    expect(fromPostgres.map((h) => ({ ...h, score: undefined }))).toEqual(fromChroma.map((h) => ({ ...h, score: undefined })));
+    fromPostgres.forEach((h, i) => expect(h.score).toBeCloseTo(fromChroma[i]!.score, 4));
   });
 
-  it("deleteSessionIndex tolerates a missing collection", async () => {
-    await expect(deleteSessionIndex(chroma, randomUUID())).resolves.toBeUndefined();
+  it("reading follows the store: Postgres makes no Chroma call, and a session without an index throws in both", async () => {
+    const id = await newSession();
+    await indexSession(deps, id, talk(20));
+    const noChroma = { ...pgDeps, chroma: new Proxy({}, { get: () => () => Promise.reject(new Error("Chroma was called")) }) as unknown as ChromaClient };
+    expect((await searchTranscript(noChroma, id, "anything", 2)).length).toBe(2);
+    expect(await indexedSessions(noChroma, [id])).toEqual(new Set([id]));
+    const none = await newSession();
+    await expect(searchTranscript(pgDeps, none, "q")).rejects.toBeInstanceOf(VectorsMissingError);
+    await expect(searchTranscript(deps, none, "q")).rejects.toThrow();
+  });
+
+  it("a failed Chroma write throws and leaves the Postgres chunks of the old index alone", async () => {
+    const id = await newSession();
+    await indexSession(deps, id, talk(20));
+    const before = await chunkCount(id);
+    const down = { ...deps, chroma: { deleteCollection: async () => Promise.reject(new Error("chroma down")) } as unknown as ChromaClient };
+    await expect(indexSession(down, id, talk(30))).rejects.toThrow("chroma down");
+    expect(await chunkCount(id)).toBe(before);
+  });
+
+  it("indexedSessions keeps only the sessions that have an index", async () => {
+    const id = await newSession();
+    await indexSession(deps, id, talk(20));
+    const missing = randomUUID();
+    expect(await indexedSessions(deps, [missing, id])).toEqual(new Set([id]));
+    expect(await indexedSessions(pgDeps, [missing, id])).toEqual(new Set([id]));
+    await deleteSessionIndex(deps, id);
+    expect(await indexedSessions(deps, [id])).toEqual(new Set());
+    expect(await indexedSessions(pgDeps, [id])).toEqual(new Set());
+    expect(await chunkCount(id)).toBe(0);
+  });
+
+  it("deleteSessionIndex tolerates a missing collection and works without Chroma", async () => {
+    await expect(deleteSessionIndex({ db, chroma }, randomUUID())).resolves.toBeUndefined();
+    const id = await newSession();
+    await indexSession(deps, id, talk(20));
+    await deleteSessionIndex({ db }, id);
+    expect(await chunkCount(id)).toBe(0);
+    await deleteSessionIndex({ db, chroma }, id); // the collection is still there; now it goes
   });
 });
 

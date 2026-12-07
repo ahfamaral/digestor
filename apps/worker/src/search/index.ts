@@ -1,8 +1,18 @@
 import type { ChromaClient } from "chromadb";
-import { toSentences, type Sentence, type Word } from "@digestor/core";
-import type { Embedder } from "./embed.js";
+import { toSentences, type Sentence, type VectorStore, type Word } from "@digestor/core";
+import {
+  closestTranscriptChunks,
+  deleteTranscriptChunks,
+  replaceTranscriptChunks,
+  sessionsWithChunks,
+  type Db,
+} from "@digestor/core/server";
+import { E5_MODEL, type Embedder } from "./embed.js";
 
-export type SearchDeps = { chroma: ChromaClient; embedder: Embedder };
+/** The transcript index lives in Chroma and in Postgres (both written); `store` picks the one that is read. */
+export type SearchDeps = { db: Db; chroma: ChromaClient; embedder: Embedder; store: VectorStore };
+/** What deleting needs: Postgres always, Chroma when it is there. */
+export type IndexDeletionDeps = { db: Db; chroma?: ChromaClient };
 export type Chunk = { id: string; text: string; startMs: number; endMs: number; speakers: string[] };
 export type SearchHit = { text: string; startMs: number; endMs: number; speakers: string[]; score: number };
 
@@ -40,7 +50,10 @@ export function chunkTranscript(words: Word[]): Chunk[] {
   return chunks;
 }
 
-/** Deletes and re-creates the session's collection, so a retry never duplicates chunks. Returns the chunk count. */
+/**
+ * Embeds once, then re-creates the session's Chroma collection and replaces its Postgres chunks, so a retry never
+ * duplicates chunks. If either store fails it throws. Returns the chunk count.
+ */
 export async function indexSession(deps: SearchDeps, sessionId: string, words: Word[]): Promise<number> {
   const chunks = chunkTranscript(words);
   const embeddings = await deps.embedder.embed(
@@ -49,7 +62,7 @@ export async function indexSession(deps: SearchDeps, sessionId: string, words: W
   );
   if (embeddings.length !== chunks.length) throw new Error("The embedder returned the wrong number of vectors.");
   const name = collectionName(sessionId);
-  await deleteSessionIndex(deps.chroma, sessionId);
+  await deleteCollection(deps.chroma, sessionId);
   const collection = await deps.chroma.getOrCreateCollection({
     name,
     embeddingFunction: null,
@@ -64,11 +77,22 @@ export async function indexSession(deps: SearchDeps, sessionId: string, words: W
       metadatas: part.map((c) => ({ startMs: c.startMs, endMs: c.endMs, speakers: c.speakers })),
     });
   }
+  await replaceTranscriptChunks(
+    deps.db,
+    sessionId,
+    chunks.map((c, i) => ({ text: c.text, startMs: c.startMs, endMs: c.endMs, speakers: c.speakers, embedding: embeddings[i]! })),
+    E5_MODEL,
+  );
   return chunks.length;
 }
 
-/** Nearest chunks first; score is cosine similarity (1 = identical). */
+/** Nearest chunks first; score is cosine similarity (1 = identical). A session without an index throws, in either store. */
 export async function searchTranscript(deps: SearchDeps, sessionId: string, query: string, k = 6): Promise<SearchHit[]> {
+  if (deps.store === "postgres") {
+    const [vector] = await deps.embedder.embed([query], "query");
+    if (!vector) return [];
+    return closestTranscriptChunks(deps.db, sessionId, vector, k);
+  }
   const collection = await deps.chroma.getCollection({ name: collectionName(sessionId) });
   const [vector] = await deps.embedder.embed([query], "query");
   if (!vector) return [];
@@ -91,14 +115,16 @@ export async function searchTranscript(deps: SearchDeps, sessionId: string, quer
 const isNotFound = (err: unknown) => err instanceof Error && /not.?found|does not exist/i.test(`${err.name} ${err.message}`);
 
 /**
- * Which of these sessions have a collection (Ask across videos searches only those). One lookup per session, in
- * parallel: listing every collection would page through all of them (test runs leave thousands in a dev Chroma).
+ * Which of these sessions have a transcript index (Ask across videos searches only those), in the store that is read.
+ * Chroma: one lookup per session, in parallel: listing every collection would page through all of them (test runs
+ * leave thousands in a dev Chroma).
  */
-export async function indexedSessions(chroma: ChromaClient, sessionIds: string[]): Promise<Set<string>> {
+export async function indexedSessions(deps: Pick<SearchDeps, "db" | "chroma" | "store">, sessionIds: string[]): Promise<Set<string>> {
+  if (deps.store === "postgres") return sessionsWithChunks(deps.db, sessionIds);
   const found = await Promise.all(
     sessionIds.map(async (id) => {
       try {
-        await chroma.getCollection({ name: collectionName(id) });
+        await deps.chroma.getCollection({ name: collectionName(id) });
         return id;
       } catch (err) {
         if (isNotFound(err)) return null;
@@ -109,12 +135,17 @@ export async function indexedSessions(chroma: ChromaClient, sessionIds: string[]
   return new Set(found.filter((id): id is string => id !== null));
 }
 
-/** Drops the session's collection; a missing collection is not an error. */
-export async function deleteSessionIndex(chroma: ChromaClient, sessionId: string): Promise<void> {
+async function deleteCollection(chroma: ChromaClient, sessionId: string): Promise<void> {
   try {
     await chroma.deleteCollection({ name: collectionName(sessionId) });
   } catch (err) {
     if (isNotFound(err)) return;
     throw err;
   }
+}
+
+/** Drops the session's index: the Postgres chunks first, then the Chroma collection; a missing one is not an error. Safe to repeat. */
+export async function deleteSessionIndex(deps: IndexDeletionDeps, sessionId: string): Promise<void> {
+  await deleteTranscriptChunks(deps.db, sessionId);
+  if (deps.chroma) await deleteCollection(deps.chroma, sessionId);
 }

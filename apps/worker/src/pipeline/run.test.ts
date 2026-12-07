@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ChromaClient } from "chromadb";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { overLimitMessage, personAt, reservationUsd, sessionEstimateUsd, type RecordRef, type ContextCard, type Fact, type ResumePayload, type Transcript, type Word } from "@digestor/core";
 import {
@@ -165,7 +165,7 @@ async function setup(o: Setup = {}) {
     llm,
     media: o.media ?? media,
     youtube: { downloadYouTube: o.youtube ?? notCalled },
-    search: o.search ?? { chroma: testChroma, embedder: new FakeEmbedder() },
+    search: o.search ?? { db, chroma: testChroma, embedder: new FakeEmbedder(), store: "chroma" },
     ...(o.fetch ? { fetch: o.fetch } : {}),
     ...(o.enqueueNames ? { enqueueNames: o.enqueueNames } : {}),
   };
@@ -880,13 +880,14 @@ describe("analysis", () => {
     await start();
     const col = await testChroma.getCollection({ name: collectionName(sessionId) });
     expect(await col.count()).toBeGreaterThan(0);
-    await deleteSessionIndex(testChroma, sessionId);
+    expect(Number((await db.execute(sql`select count(*) as n from transcript_chunks where session_id = ${sessionId}`)).rows[0]!.n)).toBe(await col.count());
+    await deleteSessionIndex({ db, chroma: testChroma }, sessionId);
   });
 
   it("index node failure does not fail the session", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      const search = { chroma: testChroma, embedder: { embed: async () => Promise.reject(new Error("model download failed")) } };
+      const search = { db, chroma: testChroma, store: "chroma" as const, embedder: { embed: async () => Promise.reject(new Error("model download failed")) } };
       const { start, sessionId } = await setup({ context: [sufficientDraft()], analysis: analysisResponses({ topics: ONE_TOPIC }), search });
       await start();
       expect(await getSession(db, sessionId)).toMatchObject({ stage: "ready", progress: 100 });

@@ -32,10 +32,8 @@ import {
   type Stage,
   type User,
 } from "@digestor/core/server";
-import type { ChromaClient } from "chromadb";
 import { understandContext } from "../agents/context.js";
-import type { Embedder } from "../search/embed.js";
-import { indexSession } from "../search/index.js";
+import { indexSession, type SearchDeps } from "../search/index.js";
 import { runAnalysis } from "./analysis.js";
 import { releaseAudio } from "./audio.js";
 import { importContextNames, lockedParticipants, matchRecordNode, nameSpeakersNode, namedVoices, sessionOwner } from "./naming.js";
@@ -50,7 +48,7 @@ export type PipelineDeps = {
   llm: StructuredLLM;
   media: typeof import("../media/ffmpeg.js");
   youtube: { downloadYouTube: typeof downloadYouTube };
-  search: { chroma: ChromaClient; embedder: Embedder };
+  search: SearchDeps;
   /** Injected in tests (record fetches); the real `fetch` otherwise. */
   fetch?: typeof fetch;
   /** Sends `session.names` for a session (set by the worker's main; the job claims the row first, so a double send is harmless). */
@@ -361,7 +359,7 @@ const askContext: Step = async (deps, s, resume) => {
 };
 
 /**
- * Indexes the transcript into the session's Chroma collection (idempotent). Search is optional: on any failure it logs
+ * Indexes the transcript into the session's Chroma collection and Postgres chunks (idempotent). Search is optional: on any failure it logs
  * and carries on, so the session is still analysed (Ask then answers "Search isn't available for this video.").
  */
 const index: Step = async (deps, s) => {

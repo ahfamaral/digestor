@@ -16,6 +16,7 @@ export * from "./db/monitorVideo.ts";
 export * from "./db/monitorWords.ts";
 export * from "./db/monitorEmbeddings.ts";
 export * from "./db/monitorVectors.ts";
+export * from "./db/transcriptChunks.ts";
 export * from "./db/spending.ts";
 export * from "./password.ts";
 export * from "./db/accounts.ts";
