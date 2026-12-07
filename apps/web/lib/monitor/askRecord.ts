@@ -2,7 +2,7 @@ import { normName, SPEECH_HEADER_PATTERN } from "@digestor/core";
 import { speechTextsByKeys, type Db, type SpeechHit } from "@digestor/core/server";
 import { cleanQuery } from "./params";
 import { hybridSpeeches, queryTerms, searchTerms, typedPhrase, type Semantic, type Translate } from "./search";
-import { semanticSearch, speechPassages, type PassagesResult } from "./semantic";
+import { meaningSearch, speechPassages, type PassagesResult } from "./semantic";
 
 /**
  * "Ask the record" (extractive only): a question answered with passages quoted from the official speeches, never with
@@ -36,7 +36,7 @@ export async function askRecord(
 ): Promise<AskResult> {
   const q = cleanQuery(question);
   if (!q) return { ok: true, passages: [] };
-  const semantic = opts.semantic ?? ((s: string) => semanticSearch(s));
+  const semantic = opts.semantic ?? meaningSearch(db);
   const passages = opts.passages ?? ((s: string, keys: string[], n: number) => speechPassages(s, keys, n));
   // The search by meaning and the passages compare the question's topic ("price of food"): its framing ("What did
   // deputies say about") matches every speech that names a deputy. The translator gets the whole question.

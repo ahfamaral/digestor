@@ -20,7 +20,7 @@ export type Translate = (q: string) => Promise<TranslateResult>;
 
 /** `exact`: the words as typed only (no translation, no related terms). */
 export type Searched = { q: string; terms: string[]; translatedFrom: string | null; notice: "translationFailed" | null; exact: boolean };
-/** The worker's search by meaning (`semanticSearch`); `ok: false` when it can't answer. */
+/** The search by meaning (`meaningSearch`); `ok: false` when it can't answer. */
 export type Semantic = (q: string) => Promise<SemanticResult>;
 /**
  * `byMeaning`: found by the search by meaning only (none of the searched words), marked "Close in meaning": it may not
@@ -133,13 +133,8 @@ export async function hybridSpeeches(
 
 // ── A deputy's vote and bill text boxes ──────────────────────────────────────────────────────────────────────────
 
-/** The worker's search by meaning over a deputy's own roll calls or bills (`recordSearch`); `ok: false` when it can't answer. */
+/** The search by meaning over a deputy's own roll calls or bills (`recordMeaning`); `ok: false` when it can't answer. */
 export type RecordSemantic = (kind: RecordKindParam, q: string, ids: string[]) => Promise<RecordSearchResult>;
-/**
- * The deputy's records sent to be ranked by meaning at most, per kind: the worker's limits (`http.ts`, sized for its
- * 64 KB body: a roll-call id is longer than a bill id).
- */
-const MAX_RECORD_IDS = { rollCalls: 3000, bills: 5000 } as const;
 /**
  * "used": the word matches, then the rows only the search by meaning found; "unavailable": the worker didn't answer
  * (word matches only, quiet note); "words": exact words (no meaning), best match first; "off": no text.
@@ -150,19 +145,19 @@ export type DeputyBill = MemberBill & { byMeaning?: boolean };
 
 /**
  * The search by meaning for the votes text box, started beside the query translation (the e5 model reads the typed
- * words in any language): the deputy's votes that pass the other filters, ranked by the worker.
+ * words in any language): the deputy's votes that pass the other filters, ranked by meaning.
  */
 export async function voteMeaning(
   db: Db, memberId: number, filters: Omit<MemberVoteFilters, "q">, q: string, semantic: RecordSemantic,
 ): Promise<RecordSearchResult> {
   const ids = await memberVoteIds(db, memberId, filters);
-  return semantic("rollCalls", q, ids.slice(0, MAX_RECORD_IDS.rollCalls));
+  return semantic("rollCalls", q, ids);
 }
 
 /** The same for the bills text box: the deputy's bills of the year filter (every type: the counts by type cover them all). */
 export async function billMeaning(db: Db, memberId: number, a: { year?: number }, q: string, semantic: RecordSemantic): Promise<RecordSearchResult> {
   const ids = await memberBillIds(db, memberId, { year: a.year });
-  return semantic("bills", q, ids.slice(0, MAX_RECORD_IDS.bills).map(String));
+  return semantic("bills", q, ids.map(String));
 }
 
 const meaningState = (m: RecordSearchResult | null): RecordMeaning => (!m ? "words" : m.ok ? "used" : "unavailable");

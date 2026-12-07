@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { clearSemanticCache, recordSearch, semanticSearch, speechPassages } from "./semantic";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDb, saveRecordVectors, saveSpeechChunks, type Db } from "@digestor/core/server";
+import { EMBEDDING_DIMENSIONS } from "@digestor/core";
+import { clearSemanticCache, embedQuestion, meaningSearch, recordMeaning, recordSearch, semanticSearch, speechPassages } from "./semantic";
 
 const ok = (hits: { speechKey: string; score: number }[]) =>
   vi.fn(async () => new Response(JSON.stringify({ hits }), { status: 200, headers: { "content-type": "application/json" } }));
@@ -183,5 +185,113 @@ describe("recordSearch", () => {
     clearSemanticCache();
     const garbage = vi.fn(async () => new Response(JSON.stringify({ hits: [{ speechKey: "a", score: 1 }] }), { status: 200 }));
     expect(await recordSearch("bills", "x", ["1"], { fetch: garbage })).toEqual({ hits: [], ok: false });
+  });
+});
+
+describe("search by meaning in Postgres mode", () => {
+  let db: Db;
+  let close: () => Promise<void>;
+  const before = process.env.VECTOR_STORE;
+  beforeAll(() => {
+    ({ db, close } = createDb(process.env.TEST_DATABASE_URL!));
+  });
+  afterAll(() => close());
+  beforeEach(async () => {
+    process.env.VECTOR_STORE = "postgres";
+    clearSemanticCache();
+    await db.execute("TRUNCATE parl_speech_embeddings, parl_record_embeddings, parl_speeches, parl_members RESTART IDENTITY CASCADE");
+  });
+  afterEach(async () => {
+    if (before === undefined) delete process.env.VECTOR_STORE;
+    else process.env.VECTOR_STORE = before;
+    await db.execute("TRUNCATE parl_speech_embeddings, parl_record_embeddings, parl_speeches, parl_members RESTART IDENTITY CASCADE");
+  });
+
+  const axis = (i: number) => Array.from({ length: EMBEDDING_DIMENSIONS }, (_, j) => (j === i ? 1 : 0));
+  const worker = (vector: unknown = axis(0)) =>
+    vi.fn(async () => new Response(JSON.stringify({ vector, model: "m" }), { status: 200, headers: { "content-type": "application/json" } }));
+  const refused = () => vi.fn(async () => { throw new TypeError("fetch failed"); });
+
+  it("asks the worker for the question's vector once, cached per normalised question", async () => {
+    const f = worker();
+    expect(await embedQuestion("Saúde", { fetch: f, url: "http://w:1" })).toEqual(axis(0));
+    expect(await embedQuestion("saude", { fetch: f })).toEqual(axis(0));
+    expect(f).toHaveBeenCalledTimes(1);
+    const [url, init] = f.mock.calls[0]! as unknown as [string, RequestInit];
+    expect(url).toBe("http://w:1/monitor/embed");
+    expect(JSON.parse(init.body as string)).toEqual({ q: "Saúde" });
+    expect(await embedQuestion("  ", { fetch: f })).toBeNull();
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it("an odd vector, a 404 or a timeout fails that question only; a refused connection pauses the worker, cached vectors still serve", async () => {
+    expect(await embedQuestion("short", { fetch: worker([1, 2, 3]) })).toBeNull();
+    expect(await embedQuestion("nan", { fetch: worker(axis(0).map((v, i) => (i === 0 ? "x" : v))) })).toBeNull();
+    expect(await embedQuestion("missing", { fetch: vi.fn(async () => new Response("{}", { status: 404 })) })).toBeNull();
+    const good = worker();
+    expect(await embedQuestion("fine", { fetch: good })).toEqual(axis(0));
+    expect(await embedQuestion("refused", { fetch: refused() })).toBeNull();
+    expect(await embedQuestion("next", { fetch: good })).toBeNull();
+    expect(good).toHaveBeenCalledTimes(1);
+    expect(await embedQuestion("fine", { fetch: good })).toEqual(axis(0));
+    clearSemanticCache();
+    expect(await embedQuestion("fine", { fetch: good })).toEqual(axis(0));
+    expect(good).toHaveBeenCalledTimes(2);
+  });
+
+  it("speeches: the closest keys come back best first", async () => {
+    await saveSpeechChunks(db, [
+      { speechKey: "a", chunks: [{ text: "a", embedding: axis(1) }] },
+      { speechKey: "b", chunks: [{ text: "b", embedding: axis(0) }] },
+    ], "m");
+    expect(await meaningSearch(db, { fetch: worker(axis(0)) })("energia")).toEqual({ keys: ["b", "a"], ok: true });
+  });
+
+  it("speeches: nothing copied, a down worker and a bad vector give ok: false, an empty question asks nothing", async () => {
+    const f = worker();
+    expect(await meaningSearch(db, { fetch: f })("energia")).toEqual({ keys: [], ok: false });
+    await saveSpeechChunks(db, [{ speechKey: "a", chunks: [{ text: "a", embedding: axis(1) }] }], "m");
+    expect(await meaningSearch(db, { fetch: refused() })("clima")).toEqual({ keys: [], ok: false });
+    expect(await meaningSearch(db, { fetch: worker([1]) })("outro")).toEqual({ keys: [], ok: false });
+    const none = worker();
+    expect(await meaningSearch(db, { fetch: none })("  ")).toEqual({ keys: [], ok: true });
+    expect(none).not.toHaveBeenCalled();
+  });
+
+  it("speeches: a database error is ok: false, not a throw", async () => {
+    const broken = { execute: async () => { throw new Error("db down"); } } as unknown as Db;
+    expect(await meaningSearch(broken, { fetch: worker() })("energia")).toEqual({ keys: [], ok: false });
+  });
+
+  it("records: ranks only the given ids, no cut at 3,000 or 5,000; no ids or no question asks nothing", async () => {
+    await saveRecordVectors(db, "bill", [
+      { id: "1", hash: "h", embedding: axis(1) }, { id: "2", hash: "h", embedding: axis(0) }, { id: "9", hash: "h", embedding: axis(0) },
+    ], "m");
+    const f = worker(axis(0));
+    const ids = Array.from({ length: 5001 }, (_, i) => String(i + 1)).filter((i) => i !== "9");
+    const r = await recordMeaning(db, { fetch: f })("bills", "energia", ids);
+    expect(r).toEqual({ ok: true, hits: [{ id: "2", score: 1 }, { id: "1", score: 0 }] });
+    expect(await recordMeaning(db, { fetch: f })("bills", "energia", [])).toEqual({ hits: [], ok: true });
+    expect(await recordMeaning(db, { fetch: f })("bills", " ", ["1"])).toEqual({ hits: [], ok: true });
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it("records: nothing copied for that kind is ok: false", async () => {
+    expect(await recordMeaning(db, { fetch: worker() })("rollCalls", "energia", ["1-1"])).toEqual({ hits: [], ok: false });
+  });
+
+  it("Chroma mode still asks the worker's /monitor/search", async () => {
+    process.env.VECTOR_STORE = "chroma";
+    const f = ok([{ speechKey: "a", score: 0.9 }]);
+    expect(await meaningSearch(db, { fetch: f })("energia")).toEqual({ keys: ["a"], ok: true });
+    expect((f.mock.calls[0]! as unknown as [string])[0]).toContain("/monitor/search");
+  });
+
+  it("the Chroma record search cuts the ids itself (3,000 roll calls, 5,000 bills)", async () => {
+    const f = vi.fn(async () => new Response(JSON.stringify({ hits: [] }), { status: 200 }));
+    await recordSearch("rollCalls", "x", Array.from({ length: 3500 }, (_, i) => `${i}-1`), { fetch: f });
+    await recordSearch("bills", "x", Array.from({ length: 5500 }, (_, i) => String(i)), { fetch: f });
+    const sent = (i: number) => JSON.parse(((f.mock.calls[i]! as unknown as [string, RequestInit])[1]).body as string).ids.length;
+    expect([sent(0), sent(1)]).toEqual([3000, 5000]);
   });
 });

@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { retentionDaysFrom } from "@digestor/core";
+import { retentionDaysFrom, vectorStoreFrom, type VectorStore } from "@digestor/core";
 
 // The paths below are runtime lookups, not imports: `turbopackIgnore` stops Next from tracing the whole repo.
 
@@ -25,6 +25,12 @@ export function loadRootEnv(): void {
 export function retentionDays(): number {
   loadRootEnv();
   return retentionDaysFrom(process.env.VIDEO_RETENTION_DAYS);
+}
+
+/** VECTOR_STORE ("postgres" or Chroma, the default), read per call: where the monitor's search by meaning reads vectors. */
+export function vectorStore(): VectorStore {
+  loadRootEnv();
+  return vectorStoreFrom(process.env);
 }
 
 /** DATA_DIR, with a relative value resolved against the repo root (not apps/web). */

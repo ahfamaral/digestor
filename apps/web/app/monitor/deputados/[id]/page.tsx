@@ -16,7 +16,7 @@ import { VOTE_FILTERS } from "@digestor/core";
 import {
   billMeaning, hybridBills, hybridVotes, MEMBER_PAGE, queryTerms, searchTerms, typedPhrase, voteMeaning, VOTE_PAGE, type RecordSemantic,
 } from "@/lib/monitor/search";
-import { recordSearch } from "@/lib/monitor/semantic";
+import { recordMeaning } from "@/lib/monitor/semantic";
 import { getServer } from "@/lib/server";
 import { monitorTitle } from "@/lib/monitor/titles";
 import type { Metadata } from "next";
@@ -80,7 +80,7 @@ async function DeputyData({
 }: { locale: MonitorLocale; member: MemberRow; params: DeputyParams; profile: ProfileInput; bands: TimelineBand[] }) {
   const { db } = getServer();
   const translate = translator();
-  const semantic: RecordSemantic = (kind, q, ids) => recordSearch(kind, q, ids);
+  const semantic: RecordSemantic = recordMeaning(db);
   const voteFilters = {
     vote: p.vv ? VOTE_FILTERS[p.vv] : undefined, kind: p.vk ?? undefined, from: p.vfrom ?? undefined, to: p.vto ?? undefined,
     differsFromGuidance: p.vdiff || undefined,

@@ -1,7 +1,10 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createDb, replaceBillAuthors, replaceSpeechWindow, replaceVotes, upsertBills, upsertMembers, upsertRollCalls, type Db,
 } from "@digestor/core/server";
+import { EMBEDDING_DIMENSIONS } from "@digestor/core";
+import { saveRecordVectors, saveSpeechChunks } from "@digestor/core/server";
+import { clearSemanticCache, meaningSearch, recordMeaning } from "./semantic";
 import { parseLanding, type LandingParams } from "./params";
 import {
   billMeaning, fuseSpeechKeys, hybridBills, hybridVotes, MEANING_ONLY_MAX, runSearch, voteMeaning, type RecordSemantic, type TranslateResult,
@@ -353,5 +356,83 @@ describe("fuseSpeechKeys", () => {
   it("a key in both lists comes first and is listed once", () => {
     expect(fuseSpeechKeys(["w1", "x"], ["x", "m1"])[0]).toBe("x");
     expect(fuseSpeechKeys(["w1", "x"], ["x", "m1"])).toHaveLength(3);
+  });
+});
+
+describe("search by meaning in Postgres mode", () => {
+  const before = process.env.VECTOR_STORE;
+  const axis = (i: number) => Array.from({ length: EMBEDDING_DIMENSIONS }, (_, j) => (j === i ? 1 : 0));
+  const worker = () =>
+    vi.fn(async () => new Response(JSON.stringify({ vector: axis(0), model: "m" }), { status: 200, headers: { "content-type": "application/json" } }));
+  const wipe = () => db.execute("TRUNCATE parl_speech_embeddings, parl_record_embeddings, parl_bill_authors, parl_bills, parl_votes, parl_roll_calls, parl_speeches, parl_members RESTART IDENTITY CASCADE");
+  beforeEach(async () => {
+    process.env.VECTOR_STORE = "postgres";
+    clearSemanticCache();
+    await wipe();
+  });
+  afterEach(async () => {
+    if (before === undefined) delete process.env.VECTOR_STORE;
+    else process.env.VECTOR_STORE = before;
+    await wipe();
+  });
+
+  it("speeches: the filters apply after the closest speeches, as in Chroma mode", async () => {
+    const ids = await upsertMembers(db, [
+      { house: "camara", externalId: 1, name: "A", party: "PT", uf: "SP", photoUrl: null },
+      { house: "camara", externalId: 2, name: "B", party: "PL", uf: "RJ", photoUrl: null },
+    ]);
+    const speech = (startsAt: string) => ({ startsAt, phase: null, kind: null, summary: "", text: "Texto sobre outra coisa", keywords: "" });
+    await replaceSpeechWindow(db, ids.get(1)!, "2026-02-01", "2026-11-11", [speech("2026-03-01T10:00")]);
+    await replaceSpeechWindow(db, ids.get(2)!, "2026-02-01", "2026-11-11", [speech("2026-03-02T10:00")]);
+    await db.execute("update parl_speeches s set party = m.party from parl_members m where m.id = s.member_id");
+    const keys = (await db.execute<{ speech_key: string; member_id: number }>("select speech_key, member_id from parl_speeches order by starts_at")).rows;
+    await saveSpeechChunks(db, [
+      { speechKey: keys[0]!.speech_key, chunks: [{ text: "a", embedding: axis(1) }] },
+      { speechKey: keys[1]!.speech_key, chunks: [{ text: "b", embedding: axis(0) }] },
+    ], "m");
+    const semantic = meaningSearch(db, { fetch: worker() });
+    const all = await runSearch(db, L("energia"), undefined, semantic);
+    expect(all).toMatchObject({ meaning: "used" });
+    expect(all.speeches!.rows.map((r) => r.speechKey)).toEqual([keys[1]!.speech_key, keys[0]!.speech_key]);
+    const pt = await runSearch(db, L("energia", { party: "PT" }), undefined, semantic);
+    expect(pt.speeches!.rows.map((r) => r.speechKey)).toEqual([keys[0]!.speech_key]);
+  });
+
+  it("speeches: nothing copied yet reports meaning unavailable", async () => {
+    const r = await runSearch(db, L("energia"), undefined, meaningSearch(db, { fetch: worker() }));
+    expect(r.meaning).toBe("unavailable");
+  });
+
+  it("votes: only the deputy's records that pass the other filters are ranked", async () => {
+    const ids = await upsertMembers(db, [
+      { house: "camara", externalId: 1, name: "A", party: "PT", uf: "SP", photoUrl: null },
+      { house: "camara", externalId: 2, name: "B", party: "PT", uf: "SP", photoUrl: null },
+    ]);
+    const [a, b] = [ids.get(1)!, ids.get(2)!];
+    const rc = (id: string, date: string) => ({
+      id, date, registeredAt: null, description: "Aprovado.", yes: 1, no: 1, other: 0, billId: null, billLabel: "PL 1/2026", billSummary: "x",
+    });
+    await upsertRollCalls(db, [rc("1-1", "2026-03-01"), rc("2-1", "2026-04-01"), rc("3-1", "2026-04-02")]);
+    await replaceVotes(db, "1-1", [{ memberId: a, vote: "Sim", party: "PT" }]);
+    await replaceVotes(db, "2-1", [{ memberId: a, vote: "Sim", party: "PT" }]);
+    await replaceVotes(db, "3-1", [{ memberId: b, vote: "Sim", party: "PT" }]);
+    await saveRecordVectors(db, "roll_call", [
+      { id: "1-1", hash: "h", embedding: axis(0) }, { id: "2-1", hash: "h", embedding: axis(1) }, { id: "3-1", hash: "h", embedding: axis(0) },
+    ], "m");
+    const semantic = recordMeaning(db, { fetch: worker() });
+    expect((await voteMeaning(db, a, {}, "energia", semantic)).hits.map((h) => h.id)).toEqual(["1-1", "2-1"]);
+    expect((await voteMeaning(db, a, { from: "2026-04" }, "energia", semantic)).hits.map((h) => h.id)).toEqual(["2-1"]);
+  });
+
+  it("bills: a deputy with 5,001 bills has the last one ranked too; nothing copied is unavailable", async () => {
+    const ids = await upsertMembers(db, [{ house: "camara", externalId: 1, name: "A", party: "PT", uf: "SP", photoUrl: null }]);
+    const a = ids.get(1)!;
+    const n = Array.from({ length: 5001 }, (_, i) => i + 1);
+    await upsertBills(db, n.map((id) => ({ id, type: "PL", number: id, year: 2026, summary: "x", presentedAt: "2026-03-01T10:00" })));
+    await replaceBillAuthors(db, n, n.map((billId) => ({ billId, memberId: a, firstAuthor: true })));
+    const semantic = recordMeaning(db, { fetch: worker() });
+    expect(await billMeaning(db, a, {}, "energia", semantic)).toEqual({ hits: [], ok: false });
+    await saveRecordVectors(db, "bill", [{ id: "1", hash: "h", embedding: axis(1) }, { id: "5001", hash: "h", embedding: axis(0) }], "m");
+    expect((await billMeaning(db, a, {}, "energia", semantic)).hits.map((h) => h.id)).toEqual(["5001", "1"]);
   });
 });
