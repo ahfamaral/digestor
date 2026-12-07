@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:17
+    image: pgvector/pgvector:0.8.7-pg17-trixie
     restart: unless-stopped
     environment:
       POSTGRES_USER: digestor
@@ -62,6 +62,7 @@ services:
     environment:
       DATABASE_URL: postgres://digestor:digestor@postgres:5432/digestor
       CHROMA_URL: http://chroma:8000
+      VECTOR_STORE: ${VECTOR_STORE:-chroma}
       HF_HOME: /data/models
       TEST_DATABASE_URL: postgres://digestor:digestor@postgres:5432/digestor_test
       DATA_DIR: /data

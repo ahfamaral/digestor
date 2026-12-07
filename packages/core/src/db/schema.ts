@@ -1,5 +1,5 @@
 import {
-  type AnyPgColumn, boolean, check, customType, date, doublePrecision, index, integer, jsonb, numeric, pgTable, primaryKey, real, serial, text, timestamp, unique, uniqueIndex, uuid,
+  type AnyPgColumn, boolean, check, customType, date, doublePrecision, foreignKey, index, integer, jsonb, numeric, pgTable, primaryKey, real, serial, text, timestamp, unique, uniqueIndex, uuid, vector,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import type { AttributionEvidence, AttributionSource, AttributionStatus } from "../attribution.ts";
@@ -832,3 +832,50 @@ export const creditEntries = pgTable("credit_entries", {
   createdBy: text("created_by"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * Vectors in Postgres (pgvector), written beside Chroma until Chroma goes. Every `embedding` is `vector(384)` with
+ * STORAGE PLAIN (migration 0042): no index on purpose, searches scan the rows they are given. The monitor's tables
+ * hang off the embedding bookkeeping rows, not off the records, so a record gone loses its vectors with its row.
+ */
+export const parlSpeechChunks = pgTable(
+  "parl_speech_chunks",
+  {
+    speechKey: text("speech_key").notNull().references(() => parlSpeechEmbeddings.speechKey, { onDelete: "cascade" }),
+    chunk: integer("chunk").notNull(),
+    text: text("text").notNull(),
+    model: text("model").notNull(),
+    embedding: vector("embedding", { dimensions: 384 }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.speechKey, t.chunk] })],
+);
+
+export const parlRecordVectors = pgTable(
+  "parl_record_vectors",
+  {
+    kind: text("kind").$type<"roll_call" | "bill">().notNull(),
+    id: text("id").notNull(),
+    model: text("model").notNull(),
+    embedding: vector("embedding", { dimensions: 384 }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.kind, t.id] }),
+    foreignKey({ columns: [t.kind, t.id], foreignColumns: [parlRecordEmbeddings.kind, parlRecordEmbeddings.id] }).onDelete("cascade"),
+  ],
+);
+
+/** The transcript index of one session (Ask): a chunk is a run of cues with its time span and speakers. */
+export const transcriptChunks = pgTable(
+  "transcript_chunks",
+  {
+    sessionId: uuid("session_id").notNull().references(() => sessions.id, { onDelete: "cascade" }),
+    chunk: integer("chunk").notNull(),
+    startMs: integer("start_ms").notNull(),
+    endMs: integer("end_ms").notNull(),
+    speakers: text("speakers").array().notNull(),
+    text: text("text").notNull(),
+    model: text("model").notNull(),
+    embedding: vector("embedding", { dimensions: 384 }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.sessionId, t.chunk] })],
+);

@@ -37,6 +37,7 @@ services:
       DATABASE_URL: postgres://digestor:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/digestor
       DATA_DIR: /data
       CHROMA_URL: http://chroma:8000
+      VECTOR_STORE: ${VECTOR_STORE:-chroma}
       HF_HOME: /data/models
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       LLM_PROVIDER: ${LLM_PROVIDER:-}
