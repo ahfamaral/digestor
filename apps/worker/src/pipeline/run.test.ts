@@ -884,14 +884,17 @@ describe("analysis", () => {
     await deleteSessionIndex({ db, chroma: testChroma }, sessionId);
   });
 
-  it("index node failure does not fail the session", async () => {
+  it.each([
+    ["the embedder fails", { embedder: { embed: async () => Promise.reject(new Error("model download failed")) } }],
+    ["Chroma is down", { chroma: { deleteCollection: async () => Promise.reject(new Error("chroma down")) } as unknown as ChromaClient }],
+  ])("index node failure does not fail the session: %s", async (_what, broken) => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      const search = { db, chroma: testChroma, store: "chroma" as const, embedder: { embed: async () => Promise.reject(new Error("model download failed")) } };
+      const search = { db, chroma: testChroma, store: "chroma" as const, embedder: new FakeEmbedder(), ...broken };
       const { start, sessionId } = await setup({ context: [sufficientDraft()], analysis: analysisResponses({ topics: ONE_TOPIC }), search });
       await start();
       expect(await getSession(db, sessionId)).toMatchObject({ stage: "ready", progress: 100 });
-      expect(log).toHaveBeenCalled();
+      expect(log).toHaveBeenCalledWith(expect.stringContaining(`could not index the transcript of session ${sessionId}`), expect.any(Error));
     } finally {
       log.mockRestore();
     }

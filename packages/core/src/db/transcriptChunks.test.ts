@@ -61,6 +61,13 @@ describe("transcript chunks", () => {
     expect(await sessionsWithChunks(db, [])).toEqual(new Set());
   });
 
+  it("a replace whose insert fails keeps the old chunks", async () => {
+    const a = await newSession();
+    await replaceTranscriptChunks(db, a, [chunk("old0", 0), chunk("old1", 1)], "m");
+    await expect(replaceTranscriptChunks(db, a, [chunk("new0", 0), { ...chunk("new1", 1), embedding: [1, 0, 0] }], "m")).rejects.toThrow();
+    expect((await closestTranscriptChunks(db, a, axis(0), 5)).map((h) => h.text)).toEqual(["old0", "old1"]);
+  });
+
   it("indexed again while searched: the old chunks come back complete until the commit", async () => {
     const a = await newSession();
     await replaceTranscriptChunks(db, a, [chunk("old0", 0), chunk("old1", 1)], "m");
@@ -78,10 +85,13 @@ describe("transcript chunks", () => {
         written();
         await hold;
       });
-      await wroteNew;
-      expect((await closestTranscriptChunks(db, a, axis(0), 5)).map((h) => h.text).sort()).toEqual(["old0", "old1"]);
-      release();
-      await writer;
+      try {
+        await wroteNew;
+        expect((await closestTranscriptChunks(db, a, axis(0), 5)).map((h) => h.text).sort()).toEqual(["old0", "old1"]);
+      } finally {
+        release();
+        await writer;
+      }
       expect((await closestTranscriptChunks(db, a, axis(0), 5)).map((h) => h.text)).toEqual(["new0"]);
     } finally {
       await other.end();

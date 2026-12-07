@@ -214,10 +214,10 @@ export const MAX_FLY_CHUNKS = 200;
 const dot = (a: number[], b: number[]) => a.reduce((s, v, i) => s + v * (b[i] ?? 0), 0);
 
 /**
- * The passages of these speeches closest to the query (their chunks read from the configured store): each speech's chunks scored against it, the best `perSpeech`
- * of each, as sentences, best first. Speeches not in the index yet (published since the last run) are chunked and
- * embedded on the fly, at most `MAX_FLY_CHUNKS` chunks per call (a speech's later chunks beyond that are not scored);
- * unknown keys are skipped.
+ * The passages of these speeches closest to the query (their chunks read from the configured store): each speech's
+ * chunks scored against it, the best `perSpeech` of each, as sentences, best first. Speeches not in the index yet
+ * (published since the last run) are chunked and embedded on the fly, at most `MAX_FLY_CHUNKS` chunks per call (a
+ * speech's later chunks beyond that are not scored); unknown keys are skipped.
  */
 export async function speechPassages(d: MeaningDeps, q: string, keys: string[], perSpeech: number): Promise<Passage[]> {
   if (keys.length === 0) return [];

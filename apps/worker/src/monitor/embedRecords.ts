@@ -4,10 +4,10 @@ import { E5_MODEL } from "../search/embed.js";
 import { embedSpeeches, MeaningIndexMissingError, type MeaningDeps } from "./embedSpeeches.js";
 
 /**
- * Roll calls and bills in the meaning index, each its own Chroma collection and also in Postgres (`parl_record_vectors`):
- * one short official text per record (a roll call: bill label, bill summary and what was voted; a bill: label and
- * summary), one vector each, no chunks. The deputy
- * page's vote and bill text boxes rank a deputy's own records with it; nothing here writes text.
+ * Roll calls and bills in the meaning index, each its own Chroma collection and also in Postgres
+ * (`parl_record_vectors`): one short official text per record (a roll call: bill label, bill summary and what was
+ * voted; a bill: label and summary), one vector each, no chunks. The deputy page's vote and bill text boxes rank a
+ * deputy's own records with it; nothing here writes text.
  */
 export const RECORD_COLLECTIONS: Record<RecordKind, string> = { roll_call: "monitor_camara_rollcalls", bill: "monitor_camara_bills" };
 /** Records embedded per round (one Chroma write and one bookkeeping write per round). */
@@ -34,7 +34,8 @@ function slices<T>(rows: T[], size: number): T[][] {
 /**
  * Brings one kind's collection up to date: deletes the vectors of records gone (or a bill that lost its summary), then
  * embeds records not in it yet or whose text changed (the stored md5 differs), newest first, at most `max`. Safe to
- * rerun after a crash: the id is the record's id (upsert), and a record is recorded only after its vector is stored in Chroma and then in Postgres (one transaction with the record).
+ * rerun after a crash: the id is the record's id (upsert), and a record is recorded only after its vector is stored in
+ * Chroma and then in Postgres (one transaction with the record).
  */
 export async function embedRecords(d: RecordDeps, kind: RecordKind, opts: { max?: number } = {}): Promise<Counts> {
   const max = opts.max ?? Number.POSITIVE_INFINITY;

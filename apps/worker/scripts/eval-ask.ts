@@ -3,10 +3,11 @@
  *
  *   docker compose exec worker pnpm --filter @digestor/worker exec tsx scripts/eval-ask.ts eval/ask/<file>.ask.json [--answers] [--k 6]
  *
- * Retrieval mode asks the transcript index (Chroma + the real multilingual-e5 embedder) each question and prints recall@k
- * and MRR. `--answers` also runs `runAsk` for every question as owner `eval` (one question at a time, no history), parses
- * the `[hh:mm:ss]` citations and the quoted text, checks every quote against the transcript, prints the scores, what the
- * verify step did (from its `verify_answer` chip) and the LLM cost from the usage meter, and deletes its `eval` rows. The golden path is relative to `apps/worker`.
+ * Retrieval mode asks the transcript index (in the store `VECTOR_STORE` names, Chroma by default, with the real
+ * multilingual-e5 embedder) each question and prints recall@k and MRR. `--answers` also runs `runAsk` for every question
+ * as owner `eval` (one question at a time, no history), parses the `[hh:mm:ss]` citations and the quoted text, checks
+ * every quote against the transcript, prints the scores, what the verify step did (from its `verify_answer` chip) and
+ * the LLM cost from the usage meter, and deletes its `eval` rows. The golden path is relative to `apps/worker`.
  * A question whose answer paused for approval (the model called a tool that changes something) changes nothing (no
  * approval comes) and is left out of the scores, listed as paused.
  */

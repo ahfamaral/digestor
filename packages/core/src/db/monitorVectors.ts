@@ -21,7 +21,8 @@ export class VectorsMissingError extends Error {
   }
 }
 
-const literal = (v: number[]): string => `[${v.join(",")}]`;
+/** A vector as pgvector reads it from text, for a `::vector` parameter. */
+export const vectorLiteral = (v: number[]): string => `[${v.join(",")}]`;
 
 /**
  * Stores each speech's chunks and marks it embedded, in one transaction. The bookkeeping row is upserted, never
@@ -35,7 +36,7 @@ export async function saveSpeechChunks(db: Db, rows: SpeechChunks[], model: stri
       await tx.execute(sql`delete from parl_speech_chunks where speech_key = ${r.speechKey}`);
       for (let i = 0; i < r.chunks.length; i += INSERT_PART) {
         const part = r.chunks.slice(i, i + INSERT_PART);
-        const values = part.map((c, j) => sql`(${r.speechKey}, ${i + j}, ${c.text}, ${model}, ${literal(c.embedding)}::vector)`);
+        const values = part.map((c, j) => sql`(${r.speechKey}, ${i + j}, ${c.text}, ${model}, ${vectorLiteral(c.embedding)}::vector)`);
         await tx.execute(sql`insert into parl_speech_chunks (speech_key, chunk, text, model, embedding) values ${sql.join(values, sql`, `)}`);
       }
     }
@@ -50,7 +51,7 @@ export async function saveRecordVectors(
   await db.transaction(async (tx) => {
     await markRecordsEmbedded(tx, kind, rows.map((r) => ({ id: r.id, hash: r.hash })));
     for (let i = 0; i < rows.length; i += INSERT_PART) {
-      const values = rows.slice(i, i + INSERT_PART).map((r) => sql`(${kind}, ${r.id}, ${model}, ${literal(r.embedding)}::vector)`);
+      const values = rows.slice(i, i + INSERT_PART).map((r) => sql`(${kind}, ${r.id}, ${model}, ${vectorLiteral(r.embedding)}::vector)`);
       await tx.execute(sql`
         insert into parl_record_vectors (kind, id, model, embedding) values ${sql.join(values, sql`, `)}
         on conflict (kind, id) do update set model = excluded.model, embedding = excluded.embedding`);
@@ -66,7 +67,7 @@ async function anyRow(db: Db, from: SQL): Promise<boolean> {
 /** The speeches with the chunk nearest the vector: the nearest `min(k * 4, 1000)` chunks, the best per speech, at most `k`. */
 export async function closestSpeeches(db: Db, vector: number[], k: number): Promise<{ speechKey: string; score: number }[]> {
   if (!(await anyRow(db, sql`from parl_speech_chunks`))) throw new VectorsMissingError();
-  const q = literal(vector);
+  const q = vectorLiteral(vector);
   const r = await db.execute<{ speech_key: string; score: number }>(sql`
     with near as (
       select speech_key, chunk, (embedding <=> ${q}::vector) as dist from parl_speech_chunks
@@ -82,7 +83,7 @@ export async function closestSpeeches(db: Db, vector: number[], k: number): Prom
 export async function closestRecords(db: Db, kind: RecordKind, vector: number[], ids: string[], k: number): Promise<{ id: string; score: number }[]> {
   if (!(await anyRow(db, sql`from parl_record_vectors where kind = ${kind}`))) throw new VectorsMissingError();
   if (ids.length === 0) return [];
-  const q = literal(vector);
+  const q = vectorLiteral(vector);
   const r = await db.execute<{ id: string; score: number }>(sql`
     select id, (1 - (embedding <=> ${q}::vector))::float8 as score from parl_record_vectors
     where kind = ${kind} and id = any(${sql.param(ids)}::text[])

@@ -112,7 +112,7 @@ export async function searchTranscript(deps: SearchDeps, sessionId: string, quer
   return hits;
 }
 
-const isNotFound = (err: unknown) => err instanceof Error && /not.?found|does not exist/i.test(`${err.name} ${err.message}`);
+export const isNotFound = (err: unknown) => err instanceof Error && /not.?found|does not exist/i.test(`${err.name} ${err.message}`);
 
 /**
  * Which of these sessions have a transcript index (Ask across videos searches only those), in the store that is read.

@@ -359,8 +359,9 @@ const askContext: Step = async (deps, s, resume) => {
 };
 
 /**
- * Indexes the transcript into the session's Chroma collection and Postgres chunks (idempotent). Search is optional: on any failure it logs
- * and carries on, so the session is still analysed (Ask then answers "Search isn't available for this video.").
+ * Indexes the transcript into the session's Chroma collection and Postgres chunks (idempotent). Search is optional: on
+ * any failure it logs and carries on, so the session is still analysed (Ask then answers "Search isn't available for
+ * this video.").
  */
 const index: Step = async (deps, s) => {
   await setStage(deps.db, s.sessionId, "indexing", 70);

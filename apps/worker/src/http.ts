@@ -7,8 +7,8 @@ import { E5_MODEL } from "./search/embed.js";
 /**
  * The worker's internal HTTP endpoint (node:http, no auth): never published beyond the host's loopback (dev) or the
  * compose network (prod, where the web app reaches it at http://worker:8790). It serves the monitor's search by meaning,
- * which needs the e5 model and Chroma the worker already holds (and the question's vector, `/monitor/embed`). Every failure answers JSON (503 when the search
- * itself fails); nothing here can crash the worker.
+ * which needs the e5 model and Chroma the worker already holds (and the question's vector, `/monitor/embed`). Every
+ * failure answers JSON (503 when the search itself fails); nothing here can crash the worker.
  */
 export type HttpDeps = {
   search(q: string, k: number): Promise<MeaningHit[]>;

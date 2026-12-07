@@ -8,10 +8,11 @@ import { vectorStore } from "../env";
  * The monitor's search by meaning over the official speeches, roll calls and bills (local e5 embeddings). Where the
  * vectors are read from is `VECTOR_STORE`: "chroma" (default) asks the worker to search (`POST /monitor/search`);
  * "postgres" asks it only to embed the question (`POST /monitor/embed`) and ranks the stored vectors in the database
- * (core `monitorVectors.ts`). `meaningSearch` / `recordMeaning` pick, so no page knows which. Internal only: `WORKER_URL` (prod: http://worker:8790 on the compose network; dev: the worker's
- * port published on the host's loopback). Anything but a good answer within 3 s is `ok: false`, never a throw: the
- * topic search then shows word results with a quiet note. Only a worker that is down (a refused connection or a 5xx)
- * is left alone for 30 s; a slow answer, a 404 or an odd body fails that search only.
+ * (core `monitorVectors.ts`). `meaningSearch` / `recordMeaning` pick, so no page knows which. Internal only:
+ * `WORKER_URL` (prod: http://worker:8790 on the compose network; dev: the worker's port published on the host's
+ * loopback). Anything but a good answer within 3 s is `ok: false`, never a throw: the topic search then shows word
+ * results with a quiet note. Only a worker that is down (a refused connection or a 5xx) is left alone for 30 s; a slow
+ * answer, a 404 or an odd body fails that search only.
  */
 export const DEFAULT_WORKER_URL = "http://127.0.0.1:8790";
 export const MEANING_TOP = 100;
@@ -169,7 +170,10 @@ async function askEmbed(q: string, key: string, o: CallOptions): Promise<number[
   }
 }
 
-/** Postgres mode: nothing is cached but the question's vector; a missing vector, an empty index or a database error is `ok: false`. */
+/**
+ * Postgres mode: nothing is cached but the question's vector; a missing vector, an empty index or a database error is
+ * `ok: false`.
+ */
 async function ranked<T>(what: string, vector: number[] | null, run: (v: number[]) => Promise<T>): Promise<T | null> {
   if (!vector) return null;
   try {

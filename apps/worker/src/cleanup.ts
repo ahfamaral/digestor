@@ -49,7 +49,8 @@ export async function runVideoRetention(deps: CleanupDeps, days: number): Promis
       try {
         await deleteSessionIndex(deps, session.id);
       } catch (err) {
-        // Chroma down: leave `videoDeletedAt` unset so the next run deletes the index (the steps above are idempotent).
+        // Either store's delete can fail (Postgres goes first, then Chroma): leave `videoDeletedAt` unset so the next run
+        // deletes what is left of the index (the steps above are idempotent).
         console.error(`cleanup: could not delete the search index of session ${session.id}; the next run tries again`, err);
         continue;
       }
