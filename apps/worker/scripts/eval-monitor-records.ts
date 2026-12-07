@@ -1,11 +1,15 @@
 /**
  * Evaluates a deputy's vote and bill text boxes on a golden query set: recall@10 and MRR@10 of the word search (as the
  * web runs it: the query translator's terms, frozen in the golden file, plus the typed phrase boost, best match first),
- * the search by meaning (e5 + Chroma over the deputy's own records, unfiltered top 10) and the hybrid the page shows
- * (`fuseRecords`: the closest meaning hits above the floor fused with the words by RRF). No paid calls.
+ * the search by meaning (e5 vectors in Chroma or Postgres, the deputy's own records only, unfiltered top 10) and the
+ * hybrid the page shows (`fuseRecords`: the closest meaning hits above the floor fused with the words by RRF). No paid
+ * calls.
  *
- *   docker compose exec worker pnpm --filter @digestor/worker exec tsx scripts/eval-monitor-records.ts [golden.json] [--pool out.json] [--sweep]
+ * Loads its own copy of the model, so stop the worker first (`docker compose stop worker`, then `up -d worker`):
  *
+ *   docker compose run --rm --no-deps worker pnpm --filter @digestor/worker exec tsx scripts/eval-monitor-records.ts [golden.json] [--store chroma|postgres] [--pool out.json] [--sweep]
+ *
+ * `--store` picks where the vectors are read from (default: `VECTOR_STORE`); the first line of the output names it.
  * A query with no relevant record (a null query) is left out of the averages; its false positives are reported instead:
  * the rows the page would show in its first 10, word matches and rows only meaning found apart.
  *
@@ -15,8 +19,9 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { ChromaClient } from "chromadb";
 import { sql } from "drizzle-orm";
-import { fuseRecords, phraseTerms, RECORD_MEANING, typedPhrase, vectorStoreFrom } from "@digestor/core";
-import { createDb, getMember, memberBillIds, memberVoteIds } from "@digestor/core/server";
+import { fuseRecords, phraseTerms, RECORD_MEANING, typedPhrase } from "@digestor/core";
+import { closestRecords, createDb, getMember, memberBillIds, memberVoteIds, type RecordKind } from "@digestor/core/server";
+import { storeOption } from "../src/eval/storeGate.js";
 import { createE5Embedder } from "../src/search/embed.js";
 import { searchRecordMeaning } from "../src/monitor/embedRecords.js";
 
@@ -26,7 +31,8 @@ type Golden = {
 };
 const TOP = 10;
 
-const args = process.argv.slice(2);
+const { store, rest: args } = storeOption(process.argv.slice(2), process.env);
+console.log(`Store: ${store}`);
 const poolAt = args.indexOf("--pool");
 const poolFile = poolAt >= 0 ? args[poolAt + 1] : undefined;
 const sweep = args.includes("--sweep");
@@ -36,7 +42,13 @@ const golden = JSON.parse(readFileSync(goldenFile, "utf8")) as Golden;
 const { db, close } = createDb(process.env.DATABASE_URL!);
 const chromaUrl = new URL(process.env.CHROMA_URL ?? "http://localhost:8000");
 const chroma = new ChromaClient({ host: chromaUrl.hostname, port: Number(chromaUrl.port || 80), ssl: chromaUrl.protocol === "https:" });
-const deps = { db, chroma, embedder: createE5Embedder(), store: vectorStoreFrom(process.env) };
+const embedder = createE5Embedder();
+const MEANING_K = 50; // as the web asks
+/** The deputy's closest records as the web asks the store: Chroma through the worker's search, Postgres through core's query. */
+const closest = async (kind: RecordKind, q: string, ids: string[]) =>
+  store === "postgres"
+    ? closestRecords(db, kind, (await embedder.embed([q], "query"))[0]!, ids, MEANING_K)
+    : searchRecordMeaning({ db, chroma, embedder, store }, kind, q, ids, MEANING_K);
 
 const recall = (top: string[], rel: Set<string>) => (rel.size ? new Set(top.filter((k) => rel.has(k))).size / rel.size : 0);
 const rr = (top: string[], rel: Set<string>) => {
@@ -72,7 +84,7 @@ try {
     const [candidates, words] = g.kind === "rollCalls"
       ? await Promise.all([memberVoteIds(db, member.id, {}), memberVoteIds(db, member.id, { q: terms, phrase })])
       : (await Promise.all([memberBillIds(db, member.id, {}), memberBillIds(db, member.id, { q: terms, phrase })])).map((l) => l.map(String));
-    const meaning = await searchRecordMeaning(deps, g.kind === "rollCalls" ? "roll_call" : "bill", g.q, candidates, 50);
+    const meaning = await closest(g.kind === "rollCalls" ? "roll_call" : "bill", g.q, candidates);
     perQuery.push({ g, words, meaning });
     const lists: Lists = { words, meaning: meaning.map((m) => m.id), hybrid: fuseRecords(words, meaning).list };
     const rel = new Set(g.relevant);

@@ -4,7 +4,7 @@ Digestor turns long videos (interviews, panels, hearings) into short, subtitled 
 
 Live: https://digestor.freitasdoamaral.com (password on request).
 
-Capstone cases: Case 1, a RAG assistant (Ask answers questions over a video's transcript, indexed in ChromaDB), and Case 2, an AI agent with function calling (Ask's tools, which change nothing without the journalist's approval, and the analysis agents).
+Capstone cases: Case 1, a RAG assistant (Ask answers questions over a video's transcript, indexed as vectors in ChromaDB and, since December 2026, in Postgres with pgvector), and Case 2, an AI agent with function calling (Ask's tools, which change nothing without the journalist's approval, and the analysis agents).
 
 ## Problem
 
@@ -22,7 +22,7 @@ flowchart LR
   D --> E[Context agent]
   E -->|needs answers| H1{{Human: context check}}
   H1 --> E
-  E --> I[Index transcript in Chroma]
+  E --> I[Index transcript as vectors]
   I --> T[Topics] --> M[Moments + highlights] --> W[Briefing]
   W --> FB{{Human: Briefing}}
   W -.->|Ask starts on the goal| ASK[Ask: drafts clips, you approve]
@@ -37,7 +37,7 @@ The stepper reads Upload › Processing › Context › Briefing › Prepare ›
 1. **Intake:** an uploaded file or a YouTube link (downloaded with yt-dlp), with an optional goal ("What do you want from this video?", up to 500 characters, for example "Three short clips about education, with English subtitles, for social media"). With a goal, Ask starts on it by itself when the video is ready (about one Ask question's cost more, shown before you start); without one, nothing changes. Audio files (mp3, m4a, wav) are accepted after the user acknowledges that their clips will show a waveform; a video file without a picture goes on as audio-only too. An audio-only session was walked through the whole flow, upload to "Download all" (see Evaluation): the renders are a waveform with the credit line and subtitles.
 2. **Ingest and transcribe:** ffmpeg extracts the audio and AssemblyAI returns a word-timed transcript in the spoken language. The 360p playback copy is made in a separate job meanwhile: the context check plays voice samples from the audio, and the session becomes ready once both the analysis and the copy are done.
 3. **Context agent:** Claude extracts the profile (Parliament, Supreme court, Electoral debate, Trial / hearing, Interview, UN session, Other), participants and topic, each fact tagged with its source ("from video" (or "from audio"), "from metadata", "from you", "suggested by AI", or "missing"). If it is unsure it asks up to 3 questions. **Pause:** the human answers or skips.
-4. **Analysis:** the transcript is indexed in Chroma (local multilingual embeddings); Claude finds topics, then moments per granularity with profile-specific highlight types (AI-judged ones carry an "AI" badge and a "Why:" line; counted ones say "counted"), then writes a briefing whose quotes are checked against the transcript. Every boundary is snapped to a sentence edge. Each analysis is a version; "Something's off" re-runs it.
+4. **Analysis:** the transcript is indexed for search by meaning (local multilingual embeddings, stored in Chroma and Postgres); Claude finds topics, then moments per granularity with profile-specific highlight types (AI-judged ones carry an "AI" badge and a "Why:" line; counted ones say "counted"), then writes a briefing whose quotes are checked against the transcript. Every boundary is snapped to a sentence edge. Each analysis is a version; "Something's off" re-runs it.
 5. **Briefing:** one page at `/s/[id]` once the session is ready: a summary on top (what it is about, top highlights, the briefing text), then a card per topic with its moment tree. Instant filters (levels Exchanges / Passages / Punchlines, speaker focus, relevance, highlight type, status); each moment has Approve / Skip (click the active one again to undo it). Approved moments are never hidden by filters. "Prepare clips" confirms the selection.
 6. **Prepare clips:** trim on a sentence-snapped strip that always shows where you are in time (hold Alt/Option for a free cut, saved as is with a "Cuts mid-sentence" warning), checks ("The argument continues", "Context:", "Quoting someone else", "Interpreter audio"), 16:9 or 9:16 with a crop offset, a credit line (typed once, it is remembered for the next clips), and per-language subtitles (translated by Claude, editable, approved before an MP4 with subtitles is made). The subtitle look (style and position) is chosen per clip with a preview. A "For all clips" panel sets the credit, the format or a subtitle language on every clip at once, after asking.
 7. **Export:** ffmpeg cuts each ready clip from the original (H.264, a credit line drawn bottom-right). Each one offers MP4, SRT and VTT downloads, "MP4 with <language> subtitles" (the words in the picture, Noto Sans) and a Watch toggle that plays the rendered file inline. "Download all" makes one zip of what is already stored, with three choices: videos with subtitles, videos plus SRT/VTT files, or plain videos.
@@ -67,7 +67,7 @@ Progress streams to the browser over SSE; the pipeline survives worker restarts 
 
 Added for the capstone:
 
-- **Search by meaning.** Speeches are split into chunks of whole sentences and embedded with the same local e5 model into Chroma. On the landing page's "Best match" the meaning results are fused with the word results (reciprocal rank fusion); rows only the meaning search found are marked "Close in meaning", counted apart from the word matches ("plus N close in meaning") and noted as maybe not about the topic; with no word match at all the page says no speech uses the words and shows the closest by meaning as possibly unrelated. If the worker doesn't answer within 3 s, the page shows the word results and says meaning search isn't available. Recall@10 over 20 queries: words 0.41, meaning 0.53, hybrid 0.61 (see Evaluation).
+- **Search by meaning.** Speeches are split into chunks of whole sentences and embedded with the same local e5 model; the vectors are stored in Chroma and in Postgres (pgvector), and `VECTOR_STORE` picks the one that is read. On the landing page's "Best match" the meaning results are fused with the word results (reciprocal rank fusion); rows only the meaning search found are marked "Close in meaning", counted apart from the word matches ("plus N close in meaning") and noted as maybe not about the topic; with no word match at all the page says no speech uses the words and shows the closest by meaning as possibly unrelated. If the worker doesn't answer within 3 s, the page shows the word results and says meaning search isn't available. Recall@10 over 20 queries: words 0.41, meaning 0.53, hybrid 0.61 (see Evaluation).
 - **Votes and bills filters** on a deputy's page: text, vote (yes, no, abstention, obstruction), bill or request, months, and "Different from the party's guidance". Guidance is matched by the party's own label, a federation, or a bloc whose member parties come from the Câmara API (the bloc membership listed today is applied to every vote, and the page says so). When none of the deputy's votes had guidance, the filter says it can't be used instead of showing "0 differ". The vote and bill text boxes are also searched by meaning: rows only the meaning search found come after every word match, counted apart ("plus K close in meaning") and marked "Close in meaning"; with no word match the list says they may be unrelated.
 - **Words used more than the chamber.** A deputy's (or a party's) words compared with the rest of the chamber by weighted log-odds (Monroe et al. 2008), counted from the official speech texts with the chair's turns removed. It shows levels only (about the same, more, much more), no scores, and says when there are fewer than 1,500 counted words. No AI is involved.
 - **Ask the record.** A question returns up to 6 quoted passages from official speeches (at most 2 per deputy), each with deputy, party and state on the day, time, a link to watch it where the speech is placed in the video, and the official record. The passages are chosen by similarity and copied verbatim; nothing is written by a model, and the page says so.
@@ -84,16 +84,16 @@ It uses no AI-written text about a person: results are always the official text,
 | Swappable LLM provider (Anthropic or OpenRouter via `ChatOpenAICompletions`) | `apps/worker/src/llm/provider.ts`, `apps/worker/src/llm/openrouter.ts` |
 | Prompt engineering and grounding (fact sources, verbatim-quote check, per-item degradation) | `apps/worker/src/agents/` (context, topics, moments, briefing, checks, translation) |
 | Speech-to-text with speaker labels (AssemblyAI) | `apps/worker/src/transcribe/assemblyai.ts` |
-| ChromaDB transcript index, local e5 embeddings | `apps/worker/src/search/` |
+| Transcript index with local e5 embeddings, in ChromaDB and Postgres (pgvector) | `apps/worker/src/search/`, `packages/core/src/db/transcriptChunks.ts` |
 | RAG agent with function calling (Ask): tools and their checks | `apps/worker/src/agents/ask.ts`, `apps/web/components/Ask/` |
 | Goal-first entry: the upload goal starts Ask once the session is ready (`startGoalAsk`, idempotent); Ask's `ask_user` quick replies and clip tools | `apps/worker/src/goalAsk.ts`, `apps/worker/src/agents/ask.ts`, `apps/web/components/Ask/AskThread.tsx` |
 | LangGraph: Ask's graph with an approval pause before any change (`interrupt()`, `PostgresSaver` checkpoints in schema `ask_graph`) | `apps/worker/src/agents/askGraph.ts` |
 | Answer verification: quotes word for word, cited claims judged by a fast model, at most 2 retries | `apps/worker/src/agents/verify.ts` |
 | Multi-video RAG with LangGraph fan-out (`Send`): route, search per video, answer, verify | `apps/worker/src/agents/askLibrary.ts`, `apps/web/components/Home/LibraryAsk.tsx` |
-| Monitor: hybrid search (Postgres full text + e5 embeddings in Chroma, reciprocal rank fusion) | `apps/worker/src/monitor/embedSpeeches.ts`, `embedRecords.ts`, `apps/web/lib/monitor/semantic.ts` |
+| Monitor: hybrid search (Postgres full text + e5 embeddings in Chroma or pgvector, reciprocal rank fusion) | `apps/worker/src/monitor/embedSpeeches.ts`, `embedRecords.ts`, `packages/core/src/db/monitorVectors.ts`, `apps/web/lib/monitor/semantic.ts` |
 | Monitor: extractive "Ask the record" (retrieval only, verbatim passages) | `apps/web/lib/monitor/askRecord.ts` |
 | Monitor: distinctive words by weighted log-odds (statistics, no model) | `packages/core/src/fightinWords.ts`, `packages/core/src/db/monitorWords.ts` |
-| Evaluation against golden sets (analysis, Ask, monitor search) | `apps/worker/src/eval/metrics.ts`, `apps/worker/scripts/eval.ts`, `eval-ask.ts`, `eval-monitor-search.ts`, `eval-monitor-records.ts` |
+| Evaluation against golden sets (analysis, Ask, monitor search) | `apps/worker/src/eval/metrics.ts`, `apps/worker/scripts/eval.ts`, `eval-ask.ts`, `eval-monitor-search.ts`, `eval-monitor-records.ts`, `compare-stores.ts` |
 
 ## Architecture
 
@@ -107,7 +107,7 @@ data/         Uploaded and generated files (git-ignored)
 
 **Why the pipeline doesn't use LangGraph, and Ask does.** The pipeline ran on LangGraph from 29 October to 9 November, because the first design had two human pauses that could last days (the context check and a clip review). When clip review moved out to the Briefing page, the pipeline became a straight line of steps with one pause, and LangGraph's resume added risk (re-running finished paid work such as transcription after a wrong resume) without adding anything. It was replaced by a small step runner on one Postgres row with compare-and-set (`apps/worker/src/pipeline/run.ts`). Ask is different: the model chooses its tools, a change has to wait for the journalist's decision (`interrupt()` with Postgres checkpoints), the verify step loops back to the model, and Ask across videos fans out one search per video (`Send`). Those are what LangGraph is for, so Ask moved to it on 13 November.
 
-- Docker Compose runs `postgres`, `chroma` (the Ask transcript index per session, and the monitor's meaning indexes) and `worker`. The worker also answers the monitor's meaning searches on an internal HTTP port. The web app runs on the host in development; in production it runs in its own container behind Caddy (see [Deployment](#deployment)).
+- Docker Compose runs `postgres` (with pgvector), `chroma` and `worker`. The vectors of Ask's transcript index and of the monitor's search by meaning are written to both stores; `VECTOR_STORE` picks the reader, and Chroma goes away once Postgres has proven itself in production ([why, with numbers](docs/capstone/pgvector.md)). The worker holds the embedding model and serves the monitor on an internal HTTP port: it turns a question into a vector, or, reading Chroma, does the whole search. The web app runs on the host in development; in production it runs in its own container behind Caddy (see [Deployment](#deployment)).
 - Files live under `data/<sessionId>/` (for example `original.mp4`, `proxy.mp4`, `thumbs/<clipId>.jpg`, `clips/<clipId>.mp4` and burned-in versions; SRT/VTT are rendered from the subtitle cues on each download). The database stores these storage-relative keys, never absolute paths.
 - The worker image already includes ffmpeg, yt-dlp and the Noto fonts; nothing to install on the host.
 
@@ -133,6 +133,7 @@ Configure `.env` (`cp .env.example .env`):
 | `MAX_UPLOAD_GB` | Upload size limit over every account's own limit (default 5) |
 | `MIN_FREE_DISK_GB` | New videos are refused below this much free space on the data disk (default 5; `0` = off) |
 | `VIDEO_RETENTION_DAYS` | How long the source video is kept (default 14): `original.*`, `audio.mp3`, `proxy.mp4`, the pipeline run row, the session's paused Ask threads and its search index are deleted; analyses, selections, rendered clips and Ask's questions and answers (which quote the transcript) stay |
+| `VECTOR_STORE` | Where Ask and the monitor read vectors: `chroma` (default) or `postgres`. A new installation can use `postgres` from the start; one with older vectors copies them first (see [docs/deploy.md](docs/deploy.md)) |
 | `MONITOR_VIDEO_ENABLED` | Optional, monitor only: `true` lets the worker place speeches in their plenary videos from YouTube captions. Leave it off on a server whose IP YouTube blocks |
 | `MONITOR_CLIP_ENABLED` | Optional, monitor only: `true` shows "Clip this speech" (downloads part of a plenary video with yt-dlp). Off on a server whose IP YouTube blocks |
 
@@ -386,6 +387,7 @@ Still open (all small):
 ## Capstone documents
 
 - [docs/capstone/evaluation.md](docs/capstone/evaluation.md): every evaluation result of the capstone round, with model, cost and caveats.
+- [docs/capstone/pgvector.md](docs/capstone/pgvector.md): moving the vectors from Chroma to Postgres, measured before and after.
 - [docs/capstone/showcase.md](docs/capstone/showcase.md): showcase description, video script and screenshot list (the showcase is optional and not uploaded yet).
 - [docs/capstone/presentation.md](docs/capstone/presentation.md): presentation outline with speaker notes.
 - [docs/capstone/user-test.md](docs/capstone/user-test.md): the planned user test (protocol only; no test has been run yet).

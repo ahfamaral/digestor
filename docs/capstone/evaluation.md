@@ -129,6 +129,17 @@ Reading the table:
 - Recall is low in absolute terms because the relevant sets are large (up to 27 speeches for the 6x1 work week) and only 10 results count. Four queries have 1 to 3 relevant speeches in the pool (q04, q08, q11, q13), so one speech moves their recall by 0.33 to 1.00. Pooling only finds what one of the three methods ranked in its top 10, so the relevant sets miss speeches none of them surfaced; that limits all three methods alike.
 - Rows only the meaning search found carry a quiet "Close in meaning" mark, are counted apart from the word matches ("plus N close in meaning") with a note that they may not be about the topic, and show the official summary instead of highlighted words; with no word match at all (a gibberish query still has nearest neighbours) the page says "No speech uses these words. Closest by meaning (may be unrelated):"; when the worker doesn't answer within 3 s the page shows word results and "Search by meaning isn't available right now".
 
+### The same evaluations on Chroma and on Postgres (7 December 2026)
+
+The vectors moved from Chroma to Postgres (pgvector, exact search). Both evaluations, with the golden files above unchanged, were run on both stores on the same day (`--store chroma|postgres`), no paid calls. Some numbers are lower than November's, on both stores alike: the data has changed since (25,843 speech chunks instead of 23,460, and one speech that two queries list as relevant is no longer stored), while the lists of relevant records haven't.
+
+| Evaluation | Queries | Words recall@10 | Meaning: Chroma / Postgres | Hybrid: Chroma / Postgres | Hybrid MRR: Chroma / Postgres |
+| --- | --- | --- | --- | --- | --- |
+| Speeches | 20 | 0.40 | 0.47 / 0.47 | 0.57 / 0.57 | 0.83 / 0.83 |
+| Votes and bills (below) | 8 | 0.31 | 0.75 / 0.75 | 0.69 / 0.69 | 0.94 / 0.94 |
+
+Votes and bills are the same for every query. For speeches one query (q05) has one relevant speech fewer in the hybrid top ten on Postgres, and in another (q16) the exact search puts an unlisted speech first, which takes the meaning search's MRR from 0.79 to 0.77. The limits, the speed and memory numbers and the comparison of Ask's passages are in [pgvector.md](pgvector.md).
+
 ### A deputy's vote and bill text boxes
 
 - **What was measured:** the deputy page's two other text boxes, searched three ways over *that deputy's own records only* (as the page runs them): **words** (full text on `pt_unaccent` with the translator's terms and the typed-phrase boost, best match first), **meaning** (each roll call's bill label + summary + what was voted, and each signed bill's label + summary, embedded with the same local e5 model in their own Chroma collections; the deputy's records scored against the query, unfiltered top 10) and **hybrid** (what the page shows: the word matches first, in RRF order (k = 60) with the closest meaning hits so a word match the meaning search also found rises; then the hits only the meaning search found, at most 10 and within 0.03 of the best one, marked "Close in meaning" and counted apart from the matches). Recall@10 and MRR@10 (`apps/worker/scripts/eval-monitor-records.ts`).

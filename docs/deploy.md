@@ -1,6 +1,6 @@
 # Deploying Digestor to a single VPS
 
-Production runs everything on one server with Docker Compose: `postgres`, `chroma`, a one-shot `migrate`, the `worker`, the Next.js `web` app and `caddy` (HTTPS with automatic certificates). The production override `docker-compose.prod.yml` builds production images, keeps Postgres and Chroma off the public network and stores files in a shared Docker volume mounted at `/data` in `web` and `worker`.
+Production runs everything on one server with Docker Compose: `postgres` (the pgvector image), `chroma` (on its way out, see migration 0042 below), a one-shot `migrate`, the `worker`, the Next.js `web` app and `caddy` (HTTPS with automatic certificates). The production override `docker-compose.prod.yml` builds production images, keeps Postgres and Chroma off the public network and stores files in a shared Docker volume mounted at `/data` in `web` and `worker`.
 
 ## 1. Create the server
 
@@ -57,6 +57,7 @@ Fill in every variable:
 | `MIN_FREE_DISK_GB` | New uploads, YouTube links and "Clip this speech" are refused with "The server is full right now. Please try again later." when the data disk has less free space than this (default 5). `0` turns the guard off. A disk the web app can't measure (`statfs` fails) lets the upload through and logs `disk guard: measuring the data disk failed`. The admin page shows free and total space. |
 | `MAX_UPLOAD_GB` | Upload limit (default 5). |
 | `VIDEO_RETENTION_DAYS` | Source videos (and the pipeline run rows) older than this are removed daily at 03:00 UTC (default 14). Sessions, briefings, thumbnails and rendered clips stay. Sessions still processing are never touched. The app's copy ("The video was removed after N days.", "search works for N days after upload") reads the same setting (core `retentionDaysFrom`), so nothing else needs editing; the web reads it too (compose passes `.env` to it), and both need a restart to pick up a change (`$C up -d web worker`). |
+| `VECTOR_STORE` | Where search by meaning reads its vectors: `chroma` (default, also for any other value) or `postgres`. Writes go to both while Chroma exists. On a new server set `postgres` from the start (see "Search by meaning on a new server" under step 7). On a server that ran before migration 0042 change it only as the last step of that section below. Needs `$C up -d web worker`. |
 | `POSTGRES_PASSWORD` | **Required.** The database password, letters and digits only (it goes inside `DATABASE_URL`), for example `openssl rand -hex 24`. Compose refuses to start without it. It only takes effect when the `pgdata` volume is first created: on a server that already has data, also run `docker compose -f docker-compose.yml -f docker-compose.prod.yml exec postgres psql -U digestor -d digestor -c "ALTER USER digestor PASSWORD '<the new password>'"` before restarting. |
 | `PUBLIC_HOSTNAME` | The DNS name from step 2, for example `digestor.example.com` (no `https://`). |
 
@@ -75,6 +76,8 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 The first build takes several minutes. `migrate` applies the database migrations and exits; `web` and `worker` start after it succeeds. Caddy then obtains a certificate for `PUBLIC_HOSTNAME`.
 
 Open `https://<PUBLIC_HOSTNAME>`: you should see the sign-in page with a valid certificate. On a new server, give the first admin a sign-in (step 3 of the accounts section below) before anything else. Then run the manual checklist in [`scripts/smoke.md`](../scripts/smoke.md) against the deployed site.
+
+**Search by meaning on a new server** takes two scripts, not three: `monitor-backfill.ts` (the Câmara's data, section 0022 below) and then `monitor-embed.ts` (the vectors, with the worker stopped: step 6 of the capstone-push rollout below). `monitor-embed.ts` writes to Chroma and Postgres, so with `VECTOR_STORE=postgres` there is nothing to copy; `copy-vectors.ts` is only for a server whose vectors were made before migration 0042.
 
 To save typing, set `export COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml` in your shell profile; then plain `docker compose ...` uses both files. The commands below spell them out.
 
@@ -107,6 +110,110 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
 
 Migrations run automatically through the `migrate` service before `web` and `worker` restart. A job interrupted by the restart is retried automatically; one that was mid-run can take up to its 4-hour expiry before it is picked up again, so prefer updating when nothing is processing. Old images can be removed with `docker image prune`.
+
+### Once, when moving the vectors to Postgres (migration 0042)
+
+Search by meaning (the monitor) and Ask's transcript search read their vectors from Chroma until now. This update adds them to Postgres (pgvector) and makes the reader a setting, `VECTOR_STORE`. Nothing is embedded again and nothing changes on screen. Why, and what it measured on dev: `docs/capstone/pgvector.md`.
+
+**When:** not on a demo day; not between 09:00 and 11:00 UTC (the monitor's refresh and embed jobs); not around 03:00 UTC (the daily clean-up: a video removed while the copy runs could leave its chunks behind until the copy runs again). Nothing may be processing, so this must return no rows:
+
+```bash
+C="docker compose -f docker-compose.yml -f docker-compose.prod.yml"
+$C exec -T postgres psql -U digestor -d digestor -c "select id, stage from sessions where stage not in ('ready','failed','awaiting_context')"
+```
+
+Do the steps in order and stop at the first one that doesn't show what it should: after each, the site works as before. Plan about an hour. Steps 5 and 6 interrupt something: step 5 stops the worker for about 5 minutes (word search only, no jobs, no Ask), step 6 restarts `web` and `worker`.
+
+1. **Disk and backup.** `df -h /` shows at least 15 GB free. Back up, and copy the dump off the server:
+
+   ```bash
+   $C exec -T postgres pg_dump -U digestor -d digestor -Fc > digestor-$(date +%F)-before-pgvector.dump
+   ls -l digestor-*-before-pgvector.dump
+   ```
+
+   Expect about 20 MB. Undo: nothing to undo.
+2. **The image alone.** Note the commit the server runs now, then get the new files and recreate only `postgres` (same data volume, same Postgres 17; the site can't reach its database for a few seconds):
+
+   ```bash
+   git rev-parse HEAD        # write this down: <previous commit>
+   git pull
+   $C up -d postgres
+   $C ps postgres            # image pgvector/pgvector:0.8.7-pg17-trixie, healthy
+   $C exec -T postgres psql -U digestor -d digestor -c "select datname, datcollversion, datcollversion = pg_database_collation_actual_version(oid) as same from pg_database where datallowconn"
+   ```
+
+   Expect `t` in every row (version 2.41 on dev and on this server). An `f` means the image sorts text differently from the one that built the indexes, and they could return wrong rows: undo and stop. Then open the site, sign in and search a deputy by name.
+
+   Undo, only as long as step 3 hasn't run: `git checkout <previous commit> -- docker-compose.yml`, then `$C up -d postgres`.
+3. **The release, still reading Chroma.** Leave `VECTOR_STORE` out of `.env` (or set it to `chroma`):
+
+   ```bash
+   $C up -d --build
+   $C logs migrate                          # ends without an error
+   $C logs worker | grep "worker ready"
+   $C exec worker printenv VECTOR_STORE     # chroma
+   ```
+
+   `migrate` applies 0042: the `vector` extension and three empty tables (`parl_speech_chunks`, `parl_record_vectors`, `transcript_chunks`). From now on the worker writes every new vector to both stores. Check one topic search on `/monitor`: rows marked "Close in meaning", no "Search by meaning isn't available right now".
+
+   **From here on the pgvector image must stay:** plain `postgres:17` can't read these tables, and a `pg_dump` from it would fail. Undo is the previous code with the new `docker-compose.yml`, which the old code runs on (0042 only adds tables):
+
+   ```bash
+   git checkout <previous commit>
+   git checkout main -- docker-compose.yml
+   $C up -d --build
+   ```
+
+   The previous release writes to Chroma only and its clean-up doesn't know `transcript_chunks`. So after updating again, start over at step 4: the copy adds what is missing in Postgres and, at its end, deletes the chunks of videos removed meanwhile.
+4. **Copy the vectors.** No model is loaded, so the worker keeps running; safe to stop and to run again (a second run writes nothing):
+
+   ```bash
+   $C exec worker node --import tsx scripts/copy-vectors.ts; echo "exit $?"
+   ```
+
+   Expect one line each for speeches, roll calls, bills and sessions ending in "N of N expected are in Postgres", "worst cosine 1.000000" for the first three, `copy vectors: ok in … s` and `exit 0` (dev: 20 s for 69,289 vectors; the database grew from 313 to 458 MB). "sessions left out: … without a collection" only lists videos Ask couldn't search before either.
+
+   **Exit 1 ("NOT OK"):** don't go on. Run it again first: a job that wrote meanwhile is the usual reason. If it stays, the lines above "NOT OK" name the part and the reason; search keeps reading Chroma, so nothing is broken and there is time to look. **Only after `exit 0` may `VECTOR_STORE` change.**
+
+   Undo: nothing to undo; nobody reads the copied rows yet.
+5. **The gate.** The scripts load their own copy of the model, so the worker stops (about 5 minutes; start no upload). Run them one at a time, in one-off containers:
+
+   ```bash
+   $C stop worker
+   E="$C run --rm --no-deps -T worker node --import tsx"
+   $E scripts/eval-monitor-search.ts --store chroma    > gate-search-chroma.txt
+   $E scripts/eval-monitor-search.ts --store postgres  > gate-search-postgres.txt
+   $E scripts/eval-monitor-records.ts --store chroma   > gate-records-chroma.txt
+   $E scripts/eval-monitor-records.ts --store postgres > gate-records-postgres.txt
+   $E scripts/compare-stores.ts > gate-compare.txt; echo "exit $?"
+   $C up -d worker
+   grep -H "^| all" gate-*.txt; cat gate-compare.txt
+   ```
+
+   Pass means all of:
+   - in the `| all |` lines, recall@10 of meaning and of hybrid on Postgres (the 2nd and 3rd number after the number of queries) at most 0.01 below Chroma's, for speeches and for votes and bills (dev: the same to two decimals, 0.47 / 0.57 and 0.75 / 0.69);
+   - `compare-stores.ts` ends with "ok" and `exit 0`: at least 5 of the same 6 passages for every video and question, and a Postgres median under 150 ms (dev: 17.9 ms; this server's processors are slower).
+
+   If a number misses, leave `VECTOR_STORE` alone, start the worker and stop here. If a run is killed (`dmesg | tail` shows "Out of memory"), check that `$C ps` shows everything healthy again and repeat that run. Write the numbers and `docker stats --no-stream` into `docs/capstone/pgvector.md` (the server's column).
+
+   Undo: `$C up -d worker`.
+6. **Switch the reader.** In `.env` add `VECTOR_STORE=postgres`, then:
+
+   ```bash
+   $C up -d web worker
+   $C exec worker printenv VECTOR_STORE     # postgres
+   $C exec web printenv VECTOR_STORE        # postgres
+   ```
+
+   Check on the live site: a topic search on `/monitor` (rows "Close in meaning", no note that it isn't available), the vote and bill boxes of a deputy, and "Ask the record" with quoted passages.
+
+   Undo, in a minute: the same line back to `VECTOR_STORE=chroma`, then `$C up -d web worker`. Chroma is still written to, so it is up to date.
+
+**Until Chroma is removed** (its own update, about a week later, on the owner's word):
+
+- Leave the `chroma` container running. Every new vector is written to Chroma first, then to Postgres, so with Chroma down the daily `monitor.embed` adds nothing (the next run catches up), the clean-up of a video waits a night, and a video analysed in that time gets no search index at all: Ask says "Search isn't available for this video." for it, also with `VECTOR_STORE=postgres`.
+- Chroma keeps the memory it has already taken. With nothing processing, `$C restart chroma` gives it back (dev: from 837 MB to 10 MB right after the restart); it grows again when the daily job writes.
+- The next morning check `$C logs worker | grep monitor.embed` and one search.
 
 ### Once, when updating to accounts (migration 0040)
 
@@ -177,7 +284,7 @@ One update brings Ask on LangGraph with approval (0026), word counts (0027), Ask
    $C up -d worker
    ```
 
-   Expect about 2 hours or more of CPU on 2 vCPU (dev, 4 CPUs: 38 min for 7,899 speeches, 27 min for 39,646 bills). Watch `free -m` and `docker stats` in a second shell; if swap fills, stop it (Ctrl-C) and rerun later, it continues. While the worker is stopped the topic search shows word results with "Search by meaning isn't available right now", and nothing is processed (no analysis, render or Ask), so start no upload meanwhile. After `up -d worker`, check `docker stats` for Chroma's memory with the three collections loaded (the worker warms the vote and bill collections at startup).
+   Expect about 2 hours or more of CPU on 2 vCPU (dev, 4 CPUs: 38 min for 7,899 speeches, 27 min for 39,646 bills). Watch `free -m` and `docker stats` in a second shell; if swap fills, stop it (Ctrl-C) and rerun later, it continues. While the worker is stopped the topic search shows word results with "Search by meaning isn't available right now", and nothing is processed (no analysis, render or Ask), so start no upload meanwhile. After `up -d worker`, check `docker stats` for Chroma's memory with the three collections loaded (with `VECTOR_STORE=chroma` the worker warms them at startup and every 10 minutes). Chroma grows with use: on dev it was 1.1 GB on 6 December 2026 and was killed at 2.1 GB on 7 December, which is one reason for migration 0042. With `VECTOR_STORE=postgres` nothing keeps the collections loaded.
 7. **Export gate check:** for each session listed in step 1, open its Export page (or `curl` `/api/sessions/<id>/download?choice=files&check=1` with the sign-in cookie) and compare with the rendered count. A clip whose video no longer shows has a failing checklist on Prepare: fix it there (rebuild an outdated track, acknowledge or fix the warning) before the demo.
 8. **Next morning:** `$C logs worker | grep monitor.refresh` (the first refresh after the update reads the party blocs) and `$C logs worker | grep monitor.embed` (the daily catch-up at 10:00 UTC, now small).
 9. **Leave `MONITOR_CLIP_ENABLED` unset** on this server (YouTube blocks its IP; see migration 0032 below). 0028 and 0029 (Ask across videos) need nothing.
@@ -219,7 +326,7 @@ select next_step, count(*) from pipeline_runs where next_step not in ('download'
 
 ### Once, when updating to the Câmara monitor (migration 0022)
 
-`up -d --build` runs migrations 0021 (LLM cost per analysis version) and 0022 (the monitor tables; it creates the `unaccent` and `pg_trgm` extensions, which ship with the `postgres:17` image). Then load the 2026 data once (about 6 minutes; safe to run again):
+`up -d --build` runs migrations 0021 (LLM cost per analysis version) and 0022 (the monitor tables; it creates the `unaccent` and `pg_trgm` extensions, which ship with the `postgres:17` image and with the pgvector image used since 0042). Then load the 2026 data once (about 6 minutes; safe to run again):
 
 ```
 docker compose -f docker-compose.yml -f docker-compose.prod.yml exec worker pnpm --filter @digestor/worker exec tsx scripts/monitor-backfill.ts
@@ -288,7 +395,7 @@ Chunks of speeches sent in writing ("DISCURSO NA ÍNTEGRA ENCAMINHADO …") leav
 docker compose -f docker-compose.yml -f docker-compose.prod.yml exec worker pnpm --filter @digestor/worker exec tsx scripts/monitor-embed.ts
 ```
 
-Dev on 2026-11-13 (Colima, 4 CPUs): 126 roll calls in 20 s and 39,646 signed bills in about 27 minutes (1,646 s in all; the worker test suite ran alongside for part of it). The worker loads both collections into Chroma at startup, so the first search after a restart is not slow. Until it has run, a deputy's vote and bill text boxes show word matches with "Search by meaning isn't available right now" (the speech search is not affected). Afterwards the daily `monitor.embed` job adds new or changed roll calls and bills after the day's speeches, within the same 2,000-item cap; skipping the script, the daily job would take about three weeks to embed the year's 41,000 bills.
+Dev on 2026-11-13 (Colima, 4 CPUs): 126 roll calls in 20 s and 39,646 signed bills in about 27 minutes (1,646 s in all; the worker test suite ran alongside for part of it). With `VECTOR_STORE=chroma` the worker loads both collections into Chroma at startup, so the first search after a restart is not slow. Until it has run, a deputy's vote and bill text boxes show word matches with "Search by meaning isn't available right now" (the speech search is not affected). Afterwards the daily `monitor.embed` job adds new or changed roll calls and bills after the day's speeches, within the same 2,000-item cap; skipping the script, the daily job would take about three weeks to embed the year's 41,000 bills.
 
 ### Once, when updating to "Clip this speech" (migration 0032)
 
@@ -343,6 +450,8 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T postgres
   pg_dump -U digestor -d digestor -Fc > digestor-$(date +%F).dump
 ```
 
+Since migration 0042 the dump holds the search vectors too, so it is bigger and slower to make: on dev 157 MB in 18 s (21 MB before). Count on that when keeping several, and when copying them off the server. In return a restore brings search by meaning and Ask's search back without hours of embedding (with `VECTOR_STORE=postgres`; Chroma's own volume, `chromadata`, is in no backup).
+
 Restore (stop `web` and `worker` first so nothing holds connections, start them again afterwards):
 
 ```
@@ -351,6 +460,15 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T postgres
   pg_restore -U digestor -d digestor --clean --if-exists < digestor-YYYY-MM-DD.dump
 docker compose -f docker-compose.yml -f docker-compose.prod.yml start web worker
 ```
+
+A dump made since 0042 restores only into the pgvector image. A dump made **before** 0042 needs the vector tables out of the way first, because they hang on tables the restore replaces (checked on dev, schema only):
+
+```
+docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T postgres \
+  psql -U digestor -d digestor -c "drop table if exists transcript_chunks, parl_record_vectors, parl_speech_chunks; drop extension if exists vector"
+```
+
+Set `VECTOR_STORE=chroma` before that restore; the next `up -d --build` applies 0042 again and step 4 of its section copies the vectors again.
 
 Copy dumps off the server (for example with `scp`). Uploaded and rendered files are short-lived by design (`VIDEO_RETENTION_DAYS` for the source video); to keep them too, archive the files volume:
 

@@ -1,18 +1,22 @@
 /**
  * Evaluates the monitor's topic search on a golden query set: recall@10 and MRR@10 of the word search (as the web runs
  * it: the query translator's terms, frozen in the golden file, plus the typed phrase boost), the search by meaning
- * (e5 + Chroma) and the hybrid (Reciprocal Rank Fusion of the top 100 of each). No paid calls.
+ * (e5 vectors in Chroma or Postgres) and the hybrid (Reciprocal Rank Fusion of the top 100 of each). No paid calls.
  *
- *   docker compose exec worker pnpm --filter @digestor/worker exec tsx scripts/eval-monitor-search.ts [golden.json] [--pool out.json]
+ * Loads its own copy of the model, so stop the worker first (`docker compose stop worker`, then `up -d worker`):
  *
+ *   docker compose run --rm --no-deps worker pnpm --filter @digestor/worker exec tsx scripts/eval-monitor-search.ts [golden.json] [--store chroma|postgres] [--pool out.json]
+ *
+ * `--store` picks where the vectors are read from (default: `VECTOR_STORE`); the first line of the output names it.
  * `--pool out.json` writes, per query, the union of the three methods' top 10 with each speech's official summary and
  * opening, for judging relevance by reading (the golden's `relevant` lists come from that).
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { ChromaClient } from "chromadb";
 import { sql } from "drizzle-orm";
-import { phraseTerms, rrf, typedPhrase, vectorStoreFrom } from "@digestor/core";
-import { createDb, speechKeysByWords } from "@digestor/core/server";
+import { phraseTerms, rrf, typedPhrase } from "@digestor/core";
+import { closestSpeeches, createDb, speechKeysByWords } from "@digestor/core/server";
+import { storeOption } from "../src/eval/storeGate.js";
 import { createE5Embedder } from "../src/search/embed.js";
 import { searchSpeechMeaning } from "../src/monitor/embedSpeeches.js";
 
@@ -28,7 +32,8 @@ type SpeechId = { externalId: number; startsAt: string; phase: string | null; n?
 const TOP = 10;
 const FUSE = 100;
 
-const args = process.argv.slice(2);
+const { store, rest: args } = storeOption(process.argv.slice(2), process.env);
+console.log(`Store: ${store}`);
 const poolAt = args.indexOf("--pool");
 const poolFile = poolAt >= 0 ? args[poolAt + 1] : undefined;
 const goldenFile = args.find((a, i) => !a.startsWith("--") && (poolAt < 0 || i !== poolAt + 1)) ?? "eval/monitor-search.golden.json";
@@ -37,7 +42,12 @@ const golden = JSON.parse(readFileSync(goldenFile, "utf8")) as Golden;
 const { db, close } = createDb(process.env.DATABASE_URL!);
 const chromaUrl = new URL(process.env.CHROMA_URL ?? "http://localhost:8000");
 const chroma = new ChromaClient({ host: chromaUrl.hostname, port: Number(chromaUrl.port || 80), ssl: chromaUrl.protocol === "https:" });
-const deps = { db, chroma, embedder: createE5Embedder(), store: vectorStoreFrom(process.env) };
+const embedder = createE5Embedder();
+/** The closest speeches as the web asks the store: Chroma through the worker's search, Postgres through core's query. */
+const closest = async (q: string) =>
+  store === "postgres"
+    ? closestSpeeches(db, (await embedder.embed([q], "query"))[0]!, FUSE)
+    : searchSpeechMeaning({ db, chroma, embedder, store }, q, FUSE);
 
 const id = (r: SpeechId) => `${r.externalId}@${r.startsAt}@${r.phase ?? ""}${r.n ? `#${r.n}` : ""}`;
 const ids = await db.execute<{
@@ -73,7 +83,7 @@ const pool: unknown[] = [];
 try {
   for (const g of golden.queries) {
     const words = (await speechKeysByWords(db, { terms: phraseTerms(g.q, g.terms), phrase: typedPhrase(g.q), limit: FUSE })).keys;
-    const meaning = (await searchSpeechMeaning(deps, g.q, FUSE)).map((h) => h.speechKey);
+    const meaning = (await closest(g.q)).map((h) => h.speechKey);
     const hybrid = rrf([words, meaning]).map((r) => r.key);
     const lists = { words, meaning, hybrid };
     const rel = new Set(g.relevant.map(id));

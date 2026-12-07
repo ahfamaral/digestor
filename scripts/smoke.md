@@ -56,7 +56,7 @@ The Ask fakes (`FakeToolLLM`) are shaped from the `@langchain/anthropic` 1.6 / `
 - [ ] "Make a clip of the first answer" → one clip and one personal moment (`origin: ask`); bounds on sentence edges.
 - [ ] "Approve all key points" (more than 3) → a pending `bulk_selection` action, no selection applied.
 - [ ] Something not in the video → "That isn't in this video's data."
-- [ ] Stop Chroma (`docker compose stop chroma`) and ask → "Search isn't available for this video."
+- [ ] With `VECTOR_STORE=chroma` (with `postgres` Ask doesn't need Chroma): stop Chroma (`docker compose stop chroma`) and ask → "Search isn't available for this video."
 - [ ] A question that needs two tool rounds works: the second request carries the first turn's `thinking` blocks unchanged (Claude 5.5 rejects edited or dropped ones).
 - [ ] Record one raw tool-call response to `apps/worker/test/fixtures/anthropic/ask-tool-call.recorded.json` and feed it through `fromAIMessage` in a test.
 
