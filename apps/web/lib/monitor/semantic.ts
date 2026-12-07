@@ -171,8 +171,8 @@ async function askEmbed(q: string, key: string, o: CallOptions): Promise<number[
 }
 
 /**
- * Postgres mode: nothing is cached but the question's vector; a missing vector, an empty index or a database error is
- * `ok: false`.
+ * Postgres mode: nothing is cached but the question's vector; a missing vector, an index that is empty or has gaps, or
+ * a database error is `ok: false`.
  */
 async function ranked<T>(what: string, vector: number[] | null, run: (v: number[]) => Promise<T>): Promise<T | null> {
   if (!vector) return null;

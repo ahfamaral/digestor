@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GATE, sharedPassages, storeOption, timing } from "./storeGate.js";
+import { GATE, comparedVideos, sharedPassages, storeOption, timing } from "./storeGate.js";
 
 describe("storeOption", () => {
   it("reads --store and leaves the other arguments in their order", () => {
@@ -34,6 +34,13 @@ describe("sharedPassages", () => {
     expect(sharedPassages(hits(1, 2), [hit(1), { ...hit(2), text: "other" }]).ok).toBe(false);
     expect(sharedPassages(hits(1, 2, 3, 4, 5, 6), [])).toEqual({ shared: 0, of: 6, ok: false });
     expect(sharedPassages([], []).ok).toBe(false);
+  });
+});
+
+describe("comparedVideos", () => {
+  it("passes with at least one video; none compared proves nothing, so it fails and says so", () => {
+    expect(comparedVideos(4)).toEqual({ ok: true, line: "4 video(s) compared." });
+    expect(comparedVideos(0)).toEqual({ ok: false, line: "NOT OK, no video was compared: none has an index in both stores." });
   });
 });
 

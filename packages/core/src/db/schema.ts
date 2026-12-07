@@ -733,9 +733,11 @@ export const parlWordCounts = pgTable(
 );
 
 /**
- * Speeches in the meaning index (Chroma collection `monitor_camara_speeches`, `embedSpeeches` in the worker): one row
- * per speech key whose chunks are stored there. A key no speech has any more (a revised text gets a new key) has its
- * chunks deleted and its row removed on the next run.
+ * Speeches in the meaning index (`parl_speech_chunks` and the Chroma collection `monitor_camara_speeches`, both written
+ * by `embedSpeeches` in the worker): one row per speech key that was embedded, with its number of chunks (0: no sentence
+ * to embed). The chunks hang on this row. A key no speech has any more (a revised text gets a new key) has its chunks
+ * deleted and its row removed on the next run. A row with chunks but none in `parl_speech_chunks` is a gap: the vectors
+ * are only in Chroma (`closestSpeeches`).
  */
 export const parlSpeechEmbeddings = pgTable("parl_speech_embeddings", {
   speechKey: text("speech_key").primaryKey(),
@@ -744,10 +746,11 @@ export const parlSpeechEmbeddings = pgTable("parl_speech_embeddings", {
 });
 
 /**
- * Roll calls and bills in the meaning index (Chroma collections `monitor_camara_rollcalls` and `monitor_camara_bills`,
- * `embedRecords` in the worker): one row per record with the md5 of the text that was embedded (`kind`: "roll_call" or
- * "bill"; `id`: the roll call id, or the bill id as text). A record whose text changed since is embedded again; a record
- * gone has its vector deleted and its row removed on the next run.
+ * Roll calls and bills in the meaning index (`parl_record_vectors` and the Chroma collections
+ * `monitor_camara_rollcalls` and `monitor_camara_bills`, both written by `embedRecords` in the worker): one row per
+ * record with the md5 of the text that was embedded (`kind`: "roll_call" or "bill"; `id`: the roll call id, or the bill
+ * id as text). The vector hangs on this row. A record whose text changed since is embedded again; a record gone has its
+ * vector deleted and its row removed on the next run.
  */
 export const parlRecordEmbeddings = pgTable(
   "parl_record_embeddings",

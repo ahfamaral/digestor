@@ -2,6 +2,12 @@
 
 Production runs everything on one server with Docker Compose: `postgres` (the pgvector image), `chroma` (on its way out, see migration 0042 below), a one-shot `migrate`, the `worker`, the Next.js `web` app and `caddy` (HTTPS with automatic certificates). The production override `docker-compose.prod.yml` builds production images, keeps Postgres and Chroma off the public network and stores files in a shared Docker volume mounted at `/data` in `web` and `worker`.
 
+Many commands below are written with `$C`. Set it once in every new shell on the server (bash), in the folder of the repo:
+
+```bash
+C="docker compose -f docker-compose.yml -f docker-compose.prod.yml"
+```
+
 ## 1. Create the server
 
 - A VPS with **4 vCPU, 8 GB RAM, 80+ GB disk**, running **Ubuntu LTS** (24.04 or newer). Rendering and transcoding are CPU-bound; uploads and renders need disk (keep at least 3x your largest upload free).
@@ -115,10 +121,9 @@ Migrations run automatically through the `migrate` service before `web` and `wor
 
 Search by meaning (the monitor) and Ask's transcript search read their vectors from Chroma until now. This update adds them to Postgres (pgvector) and makes the reader a setting, `VECTOR_STORE`. Nothing is embedded again and nothing changes on screen. Why, and what it measured on dev: `docs/capstone/pgvector.md`.
 
-**When:** not on a demo day; not between 09:00 and 11:00 UTC (the monitor's refresh and embed jobs); not around 03:00 UTC (the daily clean-up: a video removed while the copy runs could leave its chunks behind until the copy runs again). Nothing may be processing, so this must return no rows:
+**When:** not on a demo day; not between 09:00 and 11:00 UTC (the monitor's refresh and embed jobs); not around 03:00 UTC (the daily clean-up: a video removed while the copy runs could leave its chunks behind until the next night's clean-up). Nothing may be processing, so this must return no rows:
 
 ```bash
-C="docker compose -f docker-compose.yml -f docker-compose.prod.yml"
 $C exec -T postgres psql -U digestor -d digestor -c "select id, stage from sessions where stage not in ('ready','failed','awaiting_context')"
 ```
 
@@ -154,9 +159,9 @@ Do the steps in order and stop at the first one that doesn't show what it should
    $C exec worker printenv VECTOR_STORE     # chroma
    ```
 
-   `migrate` applies 0042: the `vector` extension and three empty tables (`parl_speech_chunks`, `parl_record_vectors`, `transcript_chunks`). From now on the worker writes every new vector to both stores. Check one topic search on `/monitor`: rows marked "Close in meaning", no "Search by meaning isn't available right now".
+   `migrate` applies 0042: the `vector` extension and three empty tables (`parl_speech_chunks`, `parl_record_vectors`, `transcript_chunks`). From now on the worker writes every new vector to both stores. The tables are incomplete until step 4: with `VECTOR_STORE=postgres` the monitor would say that search by meaning isn't available, never answer from a part of them. Check one topic search on `/monitor`: rows marked "Close in meaning", no "Search by meaning isn't available right now".
 
-   **From here on the pgvector image must stay:** plain `postgres:17` can't read these tables, and a `pg_dump` from it would fail. Undo is the previous code with the new `docker-compose.yml`, which the old code runs on (0042 only adds tables):
+   **From here on the pgvector image must stay:** plain `postgres:17` can't read these tables, and a `pg_dump` from it would fail. Undo is the previous code with the new `docker-compose.yml`, which the old code runs on (0042 only adds tables). If `VECTOR_STORE` is already `postgres` (step 6), first set it to `chroma` in `.env` and run `$C up -d web worker`. Then:
 
    ```bash
    git checkout <previous commit>
@@ -164,7 +169,15 @@ Do the steps in order and stop at the first one that doesn't show what it should
    $C up -d --build
    ```
 
-   The previous release writes to Chroma only and its clean-up doesn't know `transcript_chunks`. So after updating again, start over at step 4: the copy adds what is missing in Postgres and, at its end, deletes the chunks of videos removed meanwhile.
+   This leaves git on no branch ("detached HEAD"), where `git pull` doesn't work. To update again, go back to `main` first:
+
+   ```bash
+   git checkout main
+   git pull
+   $C up -d --build
+   ```
+
+   The previous release writes to Chroma only and its clean-up doesn't know `transcript_chunks`. So after updating again, start over at step 4: the copy adds what is missing in Postgres and deletes the chunks of videos removed meanwhile (the daily clean-up does that too). `VECTOR_STORE` goes back to `postgres` only after the copy ended with `exit 0`.
 4. **Copy the vectors.** No model is loaded, so the worker keeps running; safe to stop and to run again (a second run writes nothing):
 
    ```bash
@@ -192,7 +205,7 @@ Do the steps in order and stop at the first one that doesn't show what it should
 
    Pass means all of:
    - in the `| all |` lines, recall@10 of meaning and of hybrid on Postgres (the 2nd and 3rd number after the number of queries) at most 0.01 below Chroma's, for speeches and for votes and bills (dev: the same to two decimals, 0.47 / 0.57 and 0.75 / 0.69);
-   - `compare-stores.ts` ends with "ok" and `exit 0`: at least 5 of the same 6 passages for every video and question, and a Postgres median under 150 ms (dev: 17.9 ms; this server's processors are slower).
+   - `compare-stores.ts` ends with "ok" and `exit 0`: at least one video compared, at least 5 of the same 6 passages for every video and question, and a Postgres median under 150 ms (dev: 23.4 ms; this server's processors are slower).
 
    If a number misses, leave `VECTOR_STORE` alone, start the worker and stop here. If a run is killed (`dmesg | tail` shows "Out of memory"), check that `$C ps` shows everything healthy again and repeat that run. Write the numbers and `docker stats --no-stream` into `docs/capstone/pgvector.md` (the server's column).
 
@@ -201,23 +214,26 @@ Do the steps in order and stop at the first one that doesn't show what it should
 
    ```bash
    $C up -d web worker
-   $C exec worker printenv VECTOR_STORE     # postgres
-   $C exec web printenv VECTOR_STORE        # postgres
+   $C exec worker printenv VECTOR_STORE     # must print exactly: postgres
+   $C exec web printenv VECTOR_STORE        # must print exactly: postgres
    ```
+
+   Any other value, also `Postgres` or nothing at all, means Chroma is read. Then wait about a minute before the first search: the worker loads its model, and a search that finds it not listening yet pauses the search by meaning for 30 s ("isn't available right now"), which looks like a failure and isn't one.
 
    Check on the live site: a topic search on `/monitor` (rows "Close in meaning", no note that it isn't available), the vote and bill boxes of a deputy, and "Ask the record" with quoted passages.
 
-   Undo, in a minute: the same line back to `VECTOR_STORE=chroma`, then `$C up -d web worker`. Chroma is still written to, so it is up to date.
+   Undo, in a minute: the same line back to `VECTOR_STORE=chroma`, then `$C up -d web worker`. Chroma is still written to, so it is up to date, except for a video analysed while Chroma was down (next paragraph).
 
 **Until Chroma is removed** (its own update, about a week later, on the owner's word):
 
-- Leave the `chroma` container running. Every new vector is written to Chroma first, then to Postgres, so with Chroma down the daily `monitor.embed` adds nothing (the next run catches up), the clean-up of a video waits a night, and a video analysed in that time gets no search index at all: Ask says "Search isn't available for this video." for it, also with `VECTOR_STORE=postgres`.
+- Leave the `chroma` container running. Every new vector is written to Chroma first, then to Postgres, so with Chroma down the daily `monitor.embed` adds nothing (the next run catches up) and the clean-up of a video waits a night. A video analysed in that time is still indexed in Postgres with `VECTOR_STORE=postgres` (the log says `index: Chroma could not store the transcript of session …`), so Ask works for it, but after going back to `chroma` Ask finds nothing or only part of that video. If Chroma stopped halfway, the copy script also reports that session as "NOT OK" until its video is removed; when it is the only one and the log has that line for it, Postgres is complete and the report can be ignored. With `chroma` it gets no index at all: Ask says "Search isn't available for this video."
 - Chroma keeps the memory it has already taken. With nothing processing, `$C restart chroma` gives it back (dev: from 837 MB to 10 MB right after the restart); it grows again when the daily job writes.
 - The next morning check `$C logs worker | grep monitor.embed` and one search.
+- If the monitor says that search by meaning isn't available for longer than a minute and `$C logs web` shows "The meaning index has no vectors yet, or not all of them.", something recorded as embedded has no vector in Postgres. Run the copy (step 4) again, or go back to `chroma` meanwhile.
 
 ### Once, when updating to accounts (migration 0040)
 
-This update replaces the shared password (`APP_PASSWORD`) with accounts: anyone can register, nobody spends until the admin approves them and gives them credit. Migrations 0040 (`users`, `auth_sessions`, `credit_entries`, `sessions.is_public`, and the first admin's row `owner`, which already owns every existing session, clip, Ask thread and report) and 0041 (custom persons made by the pipeline go to `owner`). Nothing is reassigned: the owner keeps the id `owner`. Update when nothing is processing, never on demo day. First `C="docker compose -f docker-compose.yml -f docker-compose.prod.yml"`.
+This update replaces the shared password (`APP_PASSWORD`) with accounts: anyone can register, nobody spends until the admin approves them and gives them credit. Migrations 0040 (`users`, `auth_sessions`, `credit_entries`, `sessions.is_public`, and the first admin's row `owner`, which already owns every existing session, clip, Ask thread and report) and 0041 (custom persons made by the pipeline go to `owner`). Nothing is reassigned: the owner keeps the id `owner`. Update when nothing is processing, never on demo day.
 
 Run steps 2 to 5 in one sitting, before the next daily clean-up (03:00 UTC), so the clean-up never runs between the migration and the demo videos being marked public.
 
@@ -251,7 +267,7 @@ Run steps 2 to 5 in one sitting, before the next daily clean-up (03:00 UTC), so 
 
 ### Rollout of the capstone-push branch (migrations 0026–0033), in this order
 
-One update brings Ask on LangGraph with approval (0026), word counts (0027), Ask across videos (0028, 0029), the monitor's search by meaning for speeches (0030) and for votes and bills plus party blocs (0031), "Clip this speech" (0032) and the main bill of a deputy's opinions, substitutes and amendments (0033). Do it the evening before a demo, never on demo day, when nothing is processing, and away from the worker's 09:00 and 10:00 UTC jobs (`monitor.refresh`, `monitor.embed`). First set `C="docker compose -f docker-compose.yml -f docker-compose.prod.yml"` in the shell; the commands below use `$C`.
+One update brings Ask on LangGraph with approval (0026), word counts (0027), Ask across videos (0028, 0029), the monitor's search by meaning for speeches (0030) and for votes and bills plus party blocs (0031), "Clip this speech" (0032) and the main bill of a deputy's opinions, substitutes and amendments (0033). Do it the evening before a demo, never on demo day, when nothing is processing, and away from the worker's 09:00 and 10:00 UTC jobs (`monitor.refresh`, `monitor.embed`).
 
 1. **Pre-deploy checks.**
    - Disk: `df -h /` shows at least 15 GB free before the build.
@@ -443,7 +459,7 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml exec worker pnpm
 
 The database lives in the `pgdata` volume and files in the `appdata` volume (volume names are prefixed with the compose project name, usually the folder name, for example `digestor_pgdata`).
 
-Back up Postgres with a logical dump (safe while running):
+Back up Postgres with a logical dump (safe while running; best with nothing processing, because a restore also brings back the jobs that were queued or running then, and the worker may run them again, paid steps included):
 
 ```
 docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T postgres \
@@ -452,23 +468,41 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T postgres
 
 Since migration 0042 the dump holds the search vectors too, so it is bigger and slower to make: on dev 157 MB in 18 s (21 MB before). Count on that when keeping several, and when copying them off the server. In return a restore brings search by meaning and Ask's search back without hours of embedding (with `VECTOR_STORE=postgres`; Chroma's own volume, `chromadata`, is in no backup).
 
-Restore (stop `web` and `worker` first so nothing holds connections, start them again afterwards):
+**Restore** into an empty database beside the live one, then swap the names. The site keeps running until the swap, and the old database stays until you drop it. Everything written after the dump is missing from the restored database. Check the disk first: for a while there are two databases.
 
-```
-docker compose -f docker-compose.yml -f docker-compose.prod.yml stop web worker
-docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T postgres \
-  pg_restore -U digestor -d digestor --clean --if-exists < digestor-YYYY-MM-DD.dump
-docker compose -f docker-compose.yml -f docker-compose.prod.yml start web worker
-```
+1. Create the empty database and restore into it:
 
-A dump made since 0042 restores only into the pgvector image. A dump made **before** 0042 needs the vector tables out of the way first, because they hang on tables the restore replaces (checked on dev, schema only):
+   ```bash
+   $C exec -T postgres psql -U digestor -d postgres -c "select datname, datcollate, datctype from pg_database where datname = 'digestor'"   # en_US.utf8 twice; otherwise use what it shows below
+   $C exec -T postgres createdb -U digestor -O digestor -T template0 -E UTF8 --lc-collate=en_US.utf8 --lc-ctype=en_US.utf8 digestor_restored
+   $C exec -T postgres pg_restore -U digestor -d digestor_restored --exit-on-error < digestor-YYYY-MM-DD.dump; echo "exit $?"
+   $C exec -T postgres psql -U digestor -d digestor_restored -c "vacuum analyze" -c "select (select count(*) from sessions) as sessions, (select count(*) from users) as users, (select count(*) from parl_speeches) as speeches"
+   ```
 
-```
-docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T postgres \
-  psql -U digestor -d digestor -c "drop table if exists transcript_chunks, parl_record_vectors, parl_speech_chunks; drop extension if exists vector"
-```
+   Expect no output from `pg_restore`, `exit 0`, and counts that fit the day of the dump. Anything else: `$C exec -T postgres dropdb -U digestor digestor_restored` and look at the message; the live database wasn't touched.
+2. Swap the names, with `web` and `worker` stopped:
 
-Set `VECTOR_STORE=chroma` before that restore; the next `up -d --build` applies 0042 again and step 4 of its section copies the vectors again.
+   ```bash
+   $C stop web worker
+   $C exec -T postgres psql -U digestor -d postgres -1 -v ON_ERROR_STOP=1 -c "alter database digestor rename to digestor_before" -c "alter database digestor_restored rename to digestor"
+   $C run --rm migrate          # "migrations applied"; needed when the dump is older than the code
+   $C up -d web worker
+   ```
+
+   "is being accessed by other users" means something is still connected (an open `psql`, the weekly video script's tunnel): both names are unchanged. Close it and repeat this step from `$C stop web worker` (if you pasted the whole block, they are running again on the old database).
+3. Check the site. To go back, also when `migrate` fails and the site stays down:
+
+   ```bash
+   $C stop web worker
+   $C exec -T postgres psql -U digestor -d postgres -1 -v ON_ERROR_STOP=1 -c "alter database digestor rename to digestor_restored" -c "alter database digestor_before rename to digestor"
+   $C up -d web worker
+   ```
+
+   Once all is well: `$C exec -T postgres dropdb -U digestor digestor_before`.
+
+Checked on dev on 7 December 2026 with scratch databases: a dump made that day (157 MB, 12 s) and one made before 0042 (21 MB, 7 s) both restored with exit 0; in the first, all 61 tables had the row counts of the original, the vectors kept their storage and a search gave the same result. The swap, the way back, the refusal while a client is connected, and 0042 on the old dump were tried too (the migration with dev's worker image, not with the `migrate` service). Don't restore over the live database with `pg_restore --clean --if-exists`: it ends with exit 1 and three errors about pg-boss's partitioned tables, among which a real error is easy to miss.
+
+A dump made since 0042 restores only into the pgvector image. A dump made **before** 0042 has no vectors, and one made before the copy (step 4 of that section) has only some: set `VECTOR_STORE=chroma` in `.env` before step 2, then run the copy again and switch back after its `exit 0`. If it stays "NOT OK" for speeches, run it again after the next daily job (10:00 UTC): a speech whose text was revised since the dump gets its new vectors only then.
 
 Copy dumps off the server (for example with `scp`). Uploaded and rendered files are short-lived by design (`VIDEO_RETENTION_DAYS` for the source video); to keep them too, archive the files volume:
 

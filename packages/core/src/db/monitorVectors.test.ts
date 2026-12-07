@@ -3,7 +3,7 @@ import pg from "pg";
 import { sql } from "drizzle-orm";
 import { createDb, type Db } from "./client.ts";
 import { replaceSpeechWindow, upsertMembers } from "./monitor.ts";
-import { forgetEmbeddings, forgetRecordEmbeddings } from "./monitorEmbeddings.ts";
+import { forgetEmbeddings, forgetRecordEmbeddings, markEmbedded, markRecordsEmbedded } from "./monitorEmbeddings.ts";
 import { closestRecords, closestSpeeches, saveRecordVectors, saveSpeechChunks, speechChunksByKeys, VectorsMissingError } from "./monitorVectors.ts";
 import { EMBEDDING_DIMENSIONS } from "../vectorStore.ts";
 
@@ -94,6 +94,23 @@ describe("speech chunks", () => {
   it("nothing copied yet: throws VectorsMissingError", async () => {
     await expect(closestSpeeches(db, axis(0), 5)).rejects.toBeInstanceOf(VectorsMissingError);
   });
+
+  it("a speech recorded as embedded without its chunks here: throws instead of ranking the rest", async () => {
+    await markEmbedded(db, [{ speechKey: "old", chunks: 2 }]); // as before the copy, or by a release that writes Chroma only
+    await saveSpeechChunks(db, [{ speechKey: "new", chunks: [{ text: "x", embedding: axis(0) }] }], "m");
+    await expect(closestSpeeches(db, axis(0), 5)).rejects.toBeInstanceOf(VectorsMissingError);
+    await saveSpeechChunks(db, [{ speechKey: "old", chunks: [{ text: "y", embedding: axis(1) }] }], "m");
+    expect((await closestSpeeches(db, axis(0), 5)).map((h) => h.speechKey)).toEqual(["new", "old"]);
+  });
+
+  it("a speech with no sentence (0 chunks) isn't missing, nor is one not embedded yet", async () => {
+    const ids = await upsertMembers(db, [{ house: "camara", externalId: 7, name: "A", party: null, uf: null, photoUrl: null }]);
+    await replaceSpeechWindow(db, ids.get(7)!, "2026-02-01", "2026-11-11", [
+      { startsAt: "2026-03-01T10:00", phase: null, kind: null, summary: "", text: "Discurso.", keywords: "" },
+    ]);
+    await saveSpeechChunks(db, [{ speechKey: "header", chunks: [] }, { speechKey: "a", chunks: [{ text: "x", embedding: axis(0) }] }], "m");
+    expect(await closestSpeeches(db, axis(0), 5)).toEqual([{ speechKey: "a", score: 1 }]);
+  });
 });
 
 describe("record vectors", () => {
@@ -134,5 +151,18 @@ describe("record vectors", () => {
     await saveRecordVectors(db, "bill", [rec("1", 0)], "m");
     await expect(closestRecords(db, "roll_call", axis(0), ["1"], 5)).rejects.toBeInstanceOf(VectorsMissingError);
     await expect(closestRecords(db, "bill", axis(0), [], 5)).resolves.toEqual([]);
+  });
+
+  it("a given id recorded as embedded without its vector here: throws; outside the given ids or of the other kind it doesn't matter", async () => {
+    await saveRecordVectors(db, "bill", [rec("1", 0), rec("2", 1)], "m");
+    await markRecordsEmbedded(db, "bill", [{ id: "3", hash: "h3" }]);
+    await markRecordsEmbedded(db, "roll_call", [{ id: "1", hash: "h1" }]);
+    await expect(closestRecords(db, "bill", axis(0), ["1", "3"], 5)).rejects.toBeInstanceOf(VectorsMissingError);
+    expect(await closestRecords(db, "bill", axis(0), ["1", "2"], 5)).toEqual([{ id: "1", score: 1 }, { id: "2", score: 0 }]);
+  });
+
+  it("a new record not embedded yet is skipped, not missing", async () => {
+    await saveRecordVectors(db, "bill", [rec("1", 0)], "m");
+    expect(await closestRecords(db, "bill", axis(0), ["1", "new"], 5)).toEqual([{ id: "1", score: 1 }]);
   });
 });

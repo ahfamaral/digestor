@@ -2,7 +2,8 @@ import type { ChromaClient, Collection, GetResult, Metadata } from "chromadb";
 import { sql, type SQL } from "drizzle-orm";
 import { EMBEDDING_DIMENSIONS } from "@digestor/core";
 import {
-  replaceTranscriptChunks, sessionsWithChunks, vectorLiteral, type Db, type DbOrTx, type RecordKind, type TranscriptChunk,
+  deleteChunksOfRemovedVideos, replaceTranscriptChunks, sessionsWithChunks, vectorLiteral, type Db, type DbOrTx, type RecordKind,
+  type TranscriptChunk,
 } from "@digestor/core/server";
 import { RECORD_COLLECTIONS, type RecordDeps } from "../monitor/embedRecords.js";
 import { MONITOR_COLLECTION } from "../monitor/embedSpeeches.js";
@@ -344,9 +345,7 @@ async function copySessions(d: CopyDeps): Promise<Checked> {
     const list = (ids: string[]) => (ids.length > 0 ? ` (${ids.join(", ")})` : "");
     d.log(`sessions left out: ${noCollection.length} without a collection${list(noCollection)}, ${indexing.length} being indexed${list(indexing)}`);
   }
-  // Retention may have run beside the copy, or in an older release that doesn't know the table.
-  const gone = await d.db.execute(sql`
-    delete from transcript_chunks c using sessions s where s.id = c.session_id and s.video_deleted_at is not null`);
-  if (gone.rowCount) d.log(`sessions: deleted ${gone.rowCount} chunks of videos already removed`);
+  const gone = await deleteChunksOfRemovedVideos(d.db); // the daily clean-up does it too; here it needn't wait for the night
+  if (gone > 0) d.log(`sessions: deleted ${gone} chunks of videos already removed`);
   return { part, ok };
 }

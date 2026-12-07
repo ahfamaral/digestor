@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { ChromaClient } from "chromadb";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { sql } from "drizzle-orm";
 import { OWNER_ID, type Word } from "@digestor/core";
 import { VectorsMissingError, createDb, createSession, deleteSession } from "@digestor/core/server";
@@ -106,13 +106,35 @@ describe("indexSession / searchTranscript (real Chroma and Postgres, FakeEmbedde
     await expect(searchTranscript(deps, none, "q")).rejects.toThrow();
   });
 
-  it("a failed Chroma write throws and leaves the Postgres chunks of the old index alone", async () => {
+  it("reading Chroma, a failed Chroma write throws and leaves the Postgres chunks of the old index alone", async () => {
     const id = await newSession();
     await indexSession(deps, id, talk(20));
     const before = await chunkCount(id);
     const down = { ...deps, chroma: { deleteCollection: async () => Promise.reject(new Error("chroma down")) } as unknown as ChromaClient };
     await expect(indexSession(down, id, talk(30))).rejects.toThrow("chroma down");
     expect(await chunkCount(id)).toBe(before);
+  });
+
+  it("reading Postgres, a failed Chroma write is logged and the video can still be searched", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const id = await newSession();
+      const words = talk(30);
+      const down = { ...pgDeps, chroma: { deleteCollection: async () => Promise.reject(new Error("chroma down")) } as unknown as ChromaClient };
+      expect(await indexSession(down, id, words)).toBe(chunkTranscript(words).length);
+      const target = chunkTranscript(words)[1]!;
+      expect((await searchTranscript(down, id, target.text, 1))[0]).toMatchObject({ text: target.text });
+      expect(log).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(id), expect.objectContaining({ message: "chroma down" }));
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("a failed Postgres write throws whichever store is read", async () => {
+    const gone = randomUUID(); // no session row, so the chunks' foreign key refuses them
+    await expect(indexSession(deps, gone, talk(20))).rejects.toThrow();
+    await expect(indexSession(pgDeps, gone, talk(20))).rejects.toThrow();
+    await deleteSessionIndex(deps, gone);
   });
 
   it("indexedSessions keeps only the sessions that have an index", async () => {

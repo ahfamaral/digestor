@@ -34,7 +34,7 @@ The limits were fixed before anything was measured, and neither they nor the tes
 | Copied vectors equal their source | cosine ≥ 0.9999 | 1.000000 at worst (200 speech chunks, 147 votes, 200 bills) | *to be added* |
 | Recall@10 on Postgres, against Chroma on the same day | at most 0.01 lower | the same to two decimals (next table) | *to be added* |
 | Ask: passages both stores find, 8 questions per video | at least 5 of 6 | all of them, for 4 videos (one is so short that it has only 3 chunks) | *to be added* |
-| Speech search in Postgres, median of 20 | under 150 ms | 17.9 ms | *to be added* |
+| Speech search in Postgres, median of 20 | under 150 ms | 23.4 ms | *to be added* |
 
 ### Does it find the same things?
 
@@ -47,12 +47,12 @@ Recall@10 is the share of the relevant records found among the first ten results
 | Votes and bills (8 questions), meaning | 0.75 | 0.75 | 0.75 |
 | Votes and bills, hybrid | 0.69 | 0.69 | 0.69 |
 
-Votes and bills gave the same scores for every question: they were compared exactly in Chroma mode too. For speeches, two of the 20 questions differ by one result in the top ten, because the exact search finds a closer speech that Chroma's approximate index had missed:
+Votes and bills gave the same scores for every question. That was to be expected: in Chroma mode the worker reads the stored vectors of the deputy's records by their ids and compares them itself, so they were compared exactly there too. For speeches, two of the 20 questions differ by one speech in the top ten, and the average recall is the same to two decimals. Why those two differ wasn't examined:
 
-- "facções criminosas dominando territórios", hybrid: one relevant speech fewer (8 of 26 instead of 9).
-- "organized crime gangs", meaning: the newly found speech takes first place and isn't on the list of relevant ones. The average rank score of the meaning search (MRR) goes from 0.79 to 0.77 because of it; hybrid stays at 0.83.
+- "facções criminosas dominando territórios", hybrid: one relevant speech fewer on Postgres (8 of 26 instead of 9).
+- "organized crime gangs", meaning: on Postgres another speech takes first place, and it isn't on the list of relevant ones. The average rank score of the meaning search (MRR) goes from 0.79 to 0.77 because of it; hybrid stays at 0.83.
 
-The list of relevant speeches was drawn up from what the earlier searches had found, so a speech only the exact search finds can't be on it. Read this as "as good as before", not as better or worse.
+The list of relevant speeches was drawn up from what the earlier searches had found, so a speech that was in none of those top tens can't be on it. Read this as "as good as before", not as better or worse.
 
 ### How fast is it?
 
@@ -60,12 +60,12 @@ The 100 nearest speeches of 25,843 chunks, for 20 different questions after one 
 
 | | Chroma | Postgres |
 |---|---|---|
-| Median | 22.1 ms | 17.9 ms |
-| Slowest | 37.8 ms | 41.8 ms |
-| First search (the warm-up) | 102.3 ms | 85.7 ms |
+| Median | 28.8 ms | 23.4 ms |
+| Slowest | 65.6 ms | 45.1 ms |
+| First search (the warm-up) | 218.0 ms | 130.6 ms |
 | Server, median and slowest | *to be added* | *to be added* |
 
-One run of 20 searches: the two are about equally fast. On 6 December a whole request to the worker (question to vector, search, answer) took 0.10 to 0.56 s the first time and 0.03 to 0.10 s when repeated. That includes the model, so it can't be compared with this table.
+One run of 20 searches: the two are about equally fast. Each Postgres search first checks that nothing recorded as embedded lacks its vectors, so that a half-filled index says "not available" instead of answering from a part. That check takes about 7 ms for the speeches, and about 12 ms for the deputy with 3,039 bills. A run earlier the same day, before the check existed, gave medians of 22.1 ms (Chroma) and 17.9 ms (Postgres); Chroma's own change shows how much two runs differ anyway. On 6 December a whole request to the worker (question to vector, search, answer) took 0.10 to 0.56 s the first time and 0.03 to 0.10 s when repeated. That includes the model, so it can't be compared with this table.
 
 ## Before and after
 
@@ -78,6 +78,7 @@ One run of 20 searches: the two are about equally fast. On 6 December a whole re
 | Database size | 313 MB | 458 MB (speech chunks 74 MB, votes and bills 70 MB, transcripts 0.5 MB) | *to be added* |
 | Chroma's own files | 656 MB on 6 Dec, 737 MB on 7 Dec (also holds leftovers of test runs) | gone once Chroma is removed | *to be added* |
 | Backup (`pg_dump -Fc`) | 21.3 MB, without the vectors | 156.5 MB, with them, made in 18 s | *to be added* |
+| Restoring that backup into an empty database | 7 s | 12 s | *to be added* |
 | Copying all vectors | – | 20 s (a second run writes nothing, 15 s) | *to be added* |
 
 With Chroma stopped, the monitor's topic search, the vote and bill boxes of the deputy with 3,039 bills, and "Ask the record" were checked in the running app with new questions: all still found results by meaning.

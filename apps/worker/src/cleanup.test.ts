@@ -7,7 +7,7 @@ import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
 import { emptyCheckpoint } from "@langchain/langgraph";
 import { sql } from "drizzle-orm";
 import { OWNER_ID } from "@digestor/core";
-import { LocalStorage, addAskMessage, createAuthSession, createDb, createUser, createSession, deleteSession, replaceTranscriptChunks, ensurePipelineRun, getPipelineRun, getSession, pipelineRuns, startAnalysisVersion, updateSession, type Db, type Stage } from "@digestor/core/server";
+import { LocalStorage, addAskMessage, createAuthSession, createDb, createUser, createSession, deleteSession, replaceTranscriptChunks, sessionsWithChunks, ensurePipelineRun, getPipelineRun, getSession, pipelineRuns, startAnalysisVersion, updateSession, type Db, type Stage } from "@digestor/core/server";
 import type { ChromaClient } from "chromadb";
 import { collectionName } from "./search/index.js";
 import { runDailyCleanup, runVideoRetention, videoRetentionDays, type DailyCleanupDeps } from "./cleanup.js";
@@ -30,9 +30,11 @@ describe("runDailyCleanup", () => {
       throw new Error("db down");
     });
     const purge = vi.fn(async () => 0);
-    await expect(runDailyCleanup(deps, 14, { releaseReadyAudio, runVideoRetention, deleteExpiredAuthSessions: purge })).rejects.toThrow(AggregateError);
+    const purgeChunks = vi.fn(async () => 0);
+    await expect(runDailyCleanup(deps, 14, { releaseReadyAudio, runVideoRetention, deleteExpiredAuthSessions: purge, deleteChunksOfRemovedVideos: purgeChunks })).rejects.toThrow(AggregateError);
     expect(runVideoRetention).toHaveBeenCalledWith(deps, 14);
     expect(purge).toHaveBeenCalledOnce();
+    expect(purgeChunks).toHaveBeenCalledOnce();
     vi.restoreAllMocks();
   });
 
@@ -42,19 +44,20 @@ describe("runDailyCleanup", () => {
     const runVideoRetention = vi.fn(async () => {
       throw new Error("db down");
     });
-    await expect(runDailyCleanup(deps, 14, { releaseReadyAudio, runVideoRetention, deleteExpiredAuthSessions: async () => 0 })).rejects.toThrow(AggregateError);
+    await expect(runDailyCleanup(deps, 14, { releaseReadyAudio, runVideoRetention, deleteExpiredAuthSessions: async () => 0, deleteChunksOfRemovedVideos: async () => 0 })).rejects.toThrow(AggregateError);
     expect(releaseReadyAudio).toHaveBeenCalledOnce();
     vi.restoreAllMocks();
   });
 
-  it("answers both counts when both parts succeed", async () => {
+  it("answers every count when all parts succeed", async () => {
     quiet();
     const out = await runDailyCleanup(deps, 7, {
       releaseReadyAudio: async () => ({ released: 1 }),
       runVideoRetention: async () => ({ removed: 3 }),
       deleteExpiredAuthSessions: async () => 2,
+      deleteChunksOfRemovedVideos: async () => 4,
     });
-    expect(out).toEqual({ released: 1, removed: 3, signInsPurged: 2 });
+    expect(out).toEqual({ released: 1, removed: 3, chunksPurged: 4, signInsPurged: 2 });
     vi.restoreAllMocks();
   });
 
@@ -65,9 +68,24 @@ describe("runDailyCleanup", () => {
     const deleteExpiredAuthSessions = vi.fn(async () => {
       throw new Error("db down");
     });
-    await expect(runDailyCleanup(deps, 14, { releaseReadyAudio, runVideoRetention, deleteExpiredAuthSessions })).rejects.toThrow(AggregateError);
+    const parts = { releaseReadyAudio, runVideoRetention, deleteExpiredAuthSessions, deleteChunksOfRemovedVideos: async () => 0 };
+    await expect(runDailyCleanup(deps, 14, parts)).rejects.toThrow(AggregateError);
     expect(releaseReadyAudio).toHaveBeenCalledOnce();
     expect(runVideoRetention).toHaveBeenCalledOnce();
+    vi.restoreAllMocks();
+  });
+
+  it("the other parts still run when deleting leftover transcript chunks fails, then the failure is reported", async () => {
+    quiet();
+    const releaseReadyAudio = vi.fn(async () => ({ released: 0 }));
+    const runVideoRetention = vi.fn(async () => ({ removed: 0 }));
+    const deleteExpiredAuthSessions = vi.fn(async () => 0);
+    const deleteChunksOfRemovedVideos = vi.fn(async () => {
+      throw new Error("db down");
+    });
+    const parts = { releaseReadyAudio, runVideoRetention, deleteExpiredAuthSessions, deleteChunksOfRemovedVideos };
+    await expect(runDailyCleanup(deps, 14, parts)).rejects.toThrow(AggregateError);
+    for (const part of [releaseReadyAudio, runVideoRetention, deleteExpiredAuthSessions]) expect(part).toHaveBeenCalledOnce();
     vi.restoreAllMocks();
   });
 });
@@ -292,6 +310,19 @@ d("runVideoRetention", () => {
     } finally {
       log.mockRestore();
     }
+  });
+
+  it("the daily clean-up deletes leftover chunks of videos already removed, and keeps those of a public and a private video still there", async () => {
+    const vec = Array.from({ length: 384 }, (_, i) => (i === 0 ? 1 : 0));
+    const [demo, priv, gone] = [await seed(30, "ready"), await seed(1, "ready"), await seed(30, "ready")];
+    await updateSession(db, demo.id, { isPublic: true });
+    await updateSession(db, gone.id, { videoDeletedAt: new Date() }); // removed by a release that didn't know the table
+    for (const s of [demo, priv, gone]) await replaceTranscriptChunks(db, s.id, [{ text: "t", startMs: 0, endMs: 1, speakers: ["A"], embedding: vec }], "m");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const out = await runDailyCleanup({ ...deps(), storage } as DailyCleanupDeps, 14);
+    log.mockRestore();
+    expect(out.chunksPurged).toBeGreaterThanOrEqual(1);
+    expect(await sessionsWithChunks(db, [demo.id, priv.id, gone.id])).toEqual(new Set([demo.id, priv.id]));
   });
 
   it("the daily clean-up purges expired sign-ins and keeps live ones", async () => {

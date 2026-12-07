@@ -224,10 +224,16 @@ describe("search by meaning in Postgres mode", () => {
     expect(f).toHaveBeenCalledTimes(1);
   });
 
-  it("an odd vector, a 404 or a timeout fails that question only; a refused connection pauses the worker, cached vectors still serve", async () => {
+  it("an odd vector, a 404 or a timeout fails that question only; a refused connection or a 5xx pauses the worker, cached vectors still serve", async () => {
     expect(await embedQuestion("short", { fetch: worker([1, 2, 3]) })).toBeNull();
     expect(await embedQuestion("nan", { fetch: worker(axis(0).map((v, i) => (i === 0 ? "x" : v))) })).toBeNull();
     expect(await embedQuestion("missing", { fetch: vi.fn(async () => new Response("{}", { status: 404 })) })).toBeNull();
+    const slow = vi.fn(
+      (_u: string, init?: RequestInit) =>
+        new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason))),
+    );
+    expect(await embedQuestion("slow", { fetch: slow as unknown as typeof fetch, timeoutMs: 20 })).toBeNull();
+    expect(slow).toHaveBeenCalledTimes(1);
     const good = worker();
     expect(await embedQuestion("fine", { fetch: good })).toEqual(axis(0));
     expect(await embedQuestion("refused", { fetch: refused() })).toBeNull();
@@ -236,6 +242,9 @@ describe("search by meaning in Postgres mode", () => {
     expect(await embedQuestion("fine", { fetch: good })).toEqual(axis(0));
     clearSemanticCache();
     expect(await embedQuestion("fine", { fetch: good })).toEqual(axis(0));
+    expect(good).toHaveBeenCalledTimes(2);
+    expect(await embedQuestion("broken", { fetch: vi.fn(async () => new Response("{}", { status: 503 })) })).toBeNull();
+    expect(await embedQuestion("after", { fetch: good })).toBeNull();
     expect(good).toHaveBeenCalledTimes(2);
   });
 

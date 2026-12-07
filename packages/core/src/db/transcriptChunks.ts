@@ -49,3 +49,13 @@ export async function sessionsWithChunks(db: DbOrTx, sessionIds: string[]): Prom
 export async function deleteTranscriptChunks(db: DbOrTx, sessionId: string): Promise<void> {
   await db.execute(sql`delete from transcript_chunks where session_id = ${sessionId}`);
 }
+
+/**
+ * Chunks of sessions whose video was removed (retention beside the copy, or an older release that doesn't know the
+ * table); returns how many it deleted.
+ */
+export async function deleteChunksOfRemovedVideos(db: DbOrTx): Promise<number> {
+  const r = await db.execute(sql`
+    delete from transcript_chunks c using sessions s where s.id = c.session_id and s.video_deleted_at is not null`);
+  return r.rowCount ?? 0;
+}

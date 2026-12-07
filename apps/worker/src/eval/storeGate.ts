@@ -41,6 +41,13 @@ export function sharedPassages(a: Found[], b: Found[]): { shared: number; of: nu
   return { shared, of, ok: of > 0 && shared >= Math.min(GATE.shared, of) };
 }
 
+/** The gate's line on how many videos were compared. None compared shows nothing about Ask, so it fails. */
+export function comparedVideos(n: number): { ok: boolean; line: string } {
+  return n > 0
+    ? { ok: true, line: `${n} video(s) compared.` }
+    : { ok: false, line: "NOT OK, no video was compared: none has an index in both stores." };
+}
+
 export function timing(ms: number[]): { medianMs: number; slowestMs: number } {
   const sorted = [...ms].sort((x, y) => x - y);
   const mid = Math.floor(sorted.length / 2);

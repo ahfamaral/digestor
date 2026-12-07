@@ -52,7 +52,8 @@ export function chunkTranscript(words: Word[]): Chunk[] {
 
 /**
  * Embeds once, then re-creates the session's Chroma collection and replaces its Postgres chunks, so a retry never
- * duplicates chunks. If either store fails it throws. Returns the chunk count.
+ * duplicates chunks. Reading Postgres, a Chroma failure is only logged: nothing indexes the video again later, and the
+ * store that is read still gets its chunks. Any other failure throws. Returns the chunk count.
  */
 export async function indexSession(deps: SearchDeps, sessionId: string, words: Word[]): Promise<number> {
   const chunks = chunkTranscript(words);
@@ -61,10 +62,25 @@ export async function indexSession(deps: SearchDeps, sessionId: string, words: W
     "passage",
   );
   if (embeddings.length !== chunks.length) throw new Error("The embedder returned the wrong number of vectors.");
-  const name = collectionName(sessionId);
-  await deleteCollection(deps.chroma, sessionId);
-  const collection = await deps.chroma.getOrCreateCollection({
-    name,
+  try {
+    await fillCollection(deps.chroma, sessionId, chunks, embeddings);
+  } catch (err) {
+    if (deps.store !== "postgres") throw err;
+    console.error(`index: Chroma could not store the transcript of session ${sessionId}; Postgres still gets it`, err);
+  }
+  await replaceTranscriptChunks(
+    deps.db,
+    sessionId,
+    chunks.map((c, i) => ({ text: c.text, startMs: c.startMs, endMs: c.endMs, speakers: c.speakers, embedding: embeddings[i]! })),
+    E5_MODEL,
+  );
+  return chunks.length;
+}
+
+async function fillCollection(chroma: ChromaClient, sessionId: string, chunks: Chunk[], embeddings: number[][]): Promise<void> {
+  await deleteCollection(chroma, sessionId);
+  const collection = await chroma.getOrCreateCollection({
+    name: collectionName(sessionId),
     embeddingFunction: null,
     configuration: { hnsw: { space: "cosine" } },
   });
@@ -77,13 +93,6 @@ export async function indexSession(deps: SearchDeps, sessionId: string, words: W
       metadatas: part.map((c) => ({ startMs: c.startMs, endMs: c.endMs, speakers: c.speakers })),
     });
   }
-  await replaceTranscriptChunks(
-    deps.db,
-    sessionId,
-    chunks.map((c, i) => ({ text: c.text, startMs: c.startMs, endMs: c.endMs, speakers: c.speakers, embedding: embeddings[i]! })),
-    E5_MODEL,
-  );
-  return chunks.length;
 }
 
 /** Nearest chunks first; score is cosine similarity (1 = identical). A session without an index throws, in either store. */

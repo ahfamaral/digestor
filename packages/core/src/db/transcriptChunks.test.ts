@@ -1,9 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import pg from "pg";
 import { createDb, type Db } from "./client.ts";
-import { createSession, deleteSession } from "./repo.ts";
+import { createSession, deleteSession, updateSession } from "./repo.ts";
 import { VectorsMissingError } from "./monitorVectors.ts";
-import { closestTranscriptChunks, deleteTranscriptChunks, replaceTranscriptChunks, sessionsWithChunks } from "./transcriptChunks.ts";
+import {
+  closestTranscriptChunks, deleteChunksOfRemovedVideos, deleteTranscriptChunks, replaceTranscriptChunks, sessionsWithChunks,
+} from "./transcriptChunks.ts";
 import { EMBEDDING_DIMENSIONS } from "../vectorStore.ts";
 
 let db: Db;
@@ -59,6 +61,18 @@ describe("transcript chunks", () => {
     await deleteSession(db, a);
     expect(await sessionsWithChunks(db, [a])).toEqual(new Set());
     expect(await sessionsWithChunks(db, [])).toEqual(new Set());
+  });
+
+  it("deletes the chunks of removed videos only, public or private, and counts them", async () => {
+    const [kept, keptPublic, removed, removedPublic] = [await newSession(), await newSession(), await newSession(), await newSession()];
+    const all = [kept, keptPublic, removed, removedPublic];
+    await deleteChunksOfRemovedVideos(db); // what other tests left behind
+    for (const id of all) await replaceTranscriptChunks(db, id, [chunk("a", 0), chunk("b", 1)], "m");
+    for (const id of [keptPublic, removedPublic]) await updateSession(db, id, { isPublic: true });
+    for (const id of [removed, removedPublic]) await updateSession(db, id, { videoDeletedAt: new Date() });
+    expect(await deleteChunksOfRemovedVideos(db)).toBe(4);
+    expect(await sessionsWithChunks(db, all)).toEqual(new Set([kept, keptPublic]));
+    expect(await deleteChunksOfRemovedVideos(db)).toBe(0);
   });
 
   it("a replace whose insert fails keeps the old chunks", async () => {

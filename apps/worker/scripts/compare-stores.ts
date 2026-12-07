@@ -6,7 +6,8 @@
  *   nearest speeches, as the web asks). The question vectors are computed beforehand and each store gets one warm-up
  *   search, so only the stores are timed.
  * Exit code 1 when a video and question share fewer than 5 of 6 passages (a video with fewer than 6 chunks: at least 5,
- * or all of them), when a video is in Chroma but not in Postgres, or when Postgres' median is 150 ms or more.
+ * or all of them), when a video is in Chroma but not in Postgres, when no video could be compared, or when Postgres'
+ * median is 150 ms or more.
  *
  * Local model only, no paid calls, changes nothing. It loads a second copy of the model, so stop the worker first:
  *
@@ -19,7 +20,7 @@ import { ChromaClient } from "chromadb";
 import { sql } from "drizzle-orm";
 import type { VectorStore } from "@digestor/core";
 import { closestSpeeches, createDb } from "@digestor/core/server";
-import { GATE, sharedPassages, timing } from "../src/eval/storeGate.js";
+import { GATE, comparedVideos, sharedPassages, timing } from "../src/eval/storeGate.js";
 import { searchSpeechMeaning } from "../src/monitor/embedSpeeches.js";
 import { createE5Embedder, type Embedder } from "../src/search/embed.js";
 import { indexedSessions, searchTranscript } from "../src/search/index.js";
@@ -75,7 +76,9 @@ try {
     console.log(`| ${id} | ${cells.join(" | ")} |`);
   }
   console.log(`\n${QUESTIONS.map((q, i) => `q${i + 1}: ${q}`).join("\n")}\n`);
-  console.log(`${compared} video(s) compared.`);
+  const videos = comparedVideos(compared);
+  console.log(videos.line);
+  if (!videos.ok) failed = true;
   const list = (label: string, ids: string[]) => {
     if (ids.length) console.log(`${label}: ${ids.join(", ")}`);
     return ids.length;

@@ -2,7 +2,7 @@ import type { ChromaClient } from "chromadb";
 import { retentionDaysFrom } from "@digestor/core";
 import { deleteSessionIndex } from "./search/index.js";
 import { releaseReadyAudio, type AudioDeps } from "./pipeline/audio.js";
-import { deleteAskThreads, deleteExpiredAuthSessions, deletePipelineRun, getRunningAnalysis, listSessionsWithExpiredVideo, updateSession, type Db, type LocalStorage, type Stage } from "@digestor/core/server";
+import { deleteAskThreads, deleteChunksOfRemovedVideos, deleteExpiredAuthSessions, deletePipelineRun, getRunningAnalysis, listSessionsWithExpiredVideo, updateSession, type Db, type LocalStorage, type Stage } from "@digestor/core/server";
 
 /** pg-boss queue for the daily video retention clean-up (scheduled 03:00 UTC in main.ts). */
 export const CLEANUP_QUEUE = "maintenance.cleanup";
@@ -72,7 +72,7 @@ export type DailyCleanupDeps = CleanupDeps & { storage: CleanupDeps["storage"] &
 
 /**
  * The daily `maintenance.cleanup` job: releases leftover `audio.mp3` of ready sessions, then the video retention, then
- * purges expired sign-ins (`auth_sessions`). Each part runs even when another failed (a DB error in one never skips the
+ * deletes leftover transcript chunks of videos already removed, then purges expired sign-ins (`auth_sessions`). Each part runs even when another failed (a DB error in one never skips the
  * others); a failure is rethrown afterwards so the job shows as failed (every part is safe to repeat).
  */
 export async function runDailyCleanup(
@@ -81,12 +81,14 @@ export async function runDailyCleanup(
   parts: {
     releaseReadyAudio: typeof releaseReadyAudio;
     runVideoRetention: typeof runVideoRetention;
+    deleteChunksOfRemovedVideos: (db: Db) => Promise<number>;
     deleteExpiredAuthSessions: (db: Db) => Promise<number>;
-  } = { releaseReadyAudio, runVideoRetention, deleteExpiredAuthSessions },
-): Promise<{ released: number; removed: number; signInsPurged: number }> {
+  } = { releaseReadyAudio, runVideoRetention, deleteChunksOfRemovedVideos, deleteExpiredAuthSessions },
+): Promise<{ released: number; removed: number; chunksPurged: number; signInsPurged: number }> {
   const failures: unknown[] = [];
   let released = 0;
   let removed = 0;
+  let chunksPurged = 0;
   let signInsPurged = 0;
   try {
     released = (await parts.releaseReadyAudio(deps)).released;
@@ -103,6 +105,13 @@ export async function runDailyCleanup(
     failures.push(err);
   }
   try {
+    chunksPurged = await parts.deleteChunksOfRemovedVideos(deps.db);
+    if (chunksPurged > 0) console.log(`cleanup: deleted ${chunksPurged} transcript chunk(s) of videos already removed`);
+  } catch (err) {
+    console.error("cleanup: could not delete the transcript chunks of removed videos", err);
+    failures.push(err);
+  }
+  try {
     signInsPurged = await parts.deleteExpiredAuthSessions(deps.db);
     if (signInsPurged > 0) console.log(`cleanup: purged ${signInsPurged} expired sign-in(s)`);
   } catch (err) {
@@ -110,5 +119,5 @@ export async function runDailyCleanup(
     failures.push(err);
   }
   if (failures.length > 0) throw new AggregateError(failures, "maintenance.cleanup: a part failed (see the log)");
-  return { released, removed, signInsPurged };
+  return { released, removed, chunksPurged, signInsPurged };
 }

@@ -13,10 +13,13 @@ const INSERT_PART = 200;
 const CHUNKS_PER_HIT = 4;
 const MAX_CHUNKS = 1000;
 
-/** The index has no vectors at all (not copied or built yet): not the same as "nothing matched". */
+/**
+ * The index has no vectors, or lacks some that are recorded as embedded (not copied yet, or written by a release that
+ * knew only Chroma): not the same as "nothing matched", and never answered from the part that is there.
+ */
 export class VectorsMissingError extends Error {
   constructor() {
-    super("The meaning index has no vectors yet.");
+    super("The meaning index has no vectors yet, or not all of them.");
     this.name = "VectorsMissingError";
   }
 }
@@ -64,9 +67,16 @@ async function anyRow(db: Db, from: SQL): Promise<boolean> {
   return r.rows[0]?.found === true;
 }
 
-/** The speeches with the chunk nearest the vector: the nearest `min(k * 4, 1000)` chunks, the best per speech, at most `k`. */
+/** A speech recorded with chunks has none here (one recorded with 0 chunks has no sentence, so it lacks nothing). */
+const speechWithoutChunks = sql`from parl_speech_embeddings e
+  where e.chunks > 0 and not exists (select 1 from parl_speech_chunks c where c.speech_key = e.speech_key)`;
+
+/**
+ * The speeches with the chunk nearest the vector: the nearest `min(k * 4, 1000)` chunks, the best per speech, at most
+ * `k`. An empty index, or a recorded speech without its chunks, throws `VectorsMissingError`.
+ */
 export async function closestSpeeches(db: Db, vector: number[], k: number): Promise<{ speechKey: string; score: number }[]> {
-  if (!(await anyRow(db, sql`from parl_speech_chunks`))) throw new VectorsMissingError();
+  if (!(await anyRow(db, sql`from parl_speech_chunks`)) || (await anyRow(db, speechWithoutChunks))) throw new VectorsMissingError();
   const q = vectorLiteral(vector);
   const r = await db.execute<{ speech_key: string; score: number }>(sql`
     with near as (
@@ -79,10 +89,17 @@ export async function closestSpeeches(db: Db, vector: number[], k: number): Prom
   return r.rows.map((x) => ({ speechKey: x.speech_key, score: Number(x.score) }));
 }
 
-/** Only these records (one array parameter via `sql.param`; duplicates harmless) scored against the vector, best first, ties by id. */
+/**
+ * Only these records (one array parameter via `sql.param`; duplicates harmless) scored against the vector, best first,
+ * ties by id. One not embedded yet is skipped; a kind without any vector, or a given record that is recorded as embedded
+ * but has no vector, throws `VectorsMissingError`.
+ */
 export async function closestRecords(db: Db, kind: RecordKind, vector: number[], ids: string[], k: number): Promise<{ id: string; score: number }[]> {
   if (!(await anyRow(db, sql`from parl_record_vectors where kind = ${kind}`))) throw new VectorsMissingError();
   if (ids.length === 0) return [];
+  const gap = sql`from parl_record_embeddings e where e.kind = ${kind} and e.id = any(${sql.param(ids)}::text[])
+    and not exists (select 1 from parl_record_vectors v where v.kind = e.kind and v.id = e.id)`;
+  if (await anyRow(db, gap)) throw new VectorsMissingError();
   const q = vectorLiteral(vector);
   const r = await db.execute<{ id: string; score: number }>(sql`
     select id, (1 - (embedding <=> ${q}::vector))::float8 as score from parl_record_vectors

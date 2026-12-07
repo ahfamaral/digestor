@@ -131,14 +131,14 @@ Reading the table:
 
 ### The same evaluations on Chroma and on Postgres (7 December 2026)
 
-The vectors moved from Chroma to Postgres (pgvector, exact search). Both evaluations, with the golden files above unchanged, were run on both stores on the same day (`--store chroma|postgres`), no paid calls. Some numbers are lower than November's, on both stores alike: the data has changed since (25,843 speech chunks instead of 23,460, and one speech that two queries list as relevant is no longer stored), while the lists of relevant records haven't.
+The vectors moved from Chroma to Postgres (pgvector, exact search). Both evaluations, with the golden files above unchanged, were run on both stores on the same day (`--store chroma|postgres`), no paid calls. Some numbers are lower than November's, on both stores alike. The data has grown since (25,843 speech chunks instead of 23,460) and one speech that two queries list as relevant is no longer stored, while the lists of relevant records are the same; how much of the difference that explains wasn't examined.
 
 | Evaluation | Queries | Words recall@10 | Meaning: Chroma / Postgres | Hybrid: Chroma / Postgres | Hybrid MRR: Chroma / Postgres |
 | --- | --- | --- | --- | --- | --- |
 | Speeches | 20 | 0.40 | 0.47 / 0.47 | 0.57 / 0.57 | 0.83 / 0.83 |
 | Votes and bills (below) | 8 | 0.31 | 0.75 / 0.75 | 0.69 / 0.69 | 0.94 / 0.94 |
 
-Votes and bills are the same for every query. For speeches one query (q05) has one relevant speech fewer in the hybrid top ten on Postgres, and in another (q16) the exact search puts an unlisted speech first, which takes the meaning search's MRR from 0.79 to 0.77. The limits, the speed and memory numbers and the comparison of Ask's passages are in [pgvector.md](pgvector.md).
+Votes and bills are the same for every query (in Chroma mode the worker reads their stored vectors by id and compares them itself, so both are exact). For speeches two of the 20 queries differ by one speech: q05 has one relevant speech fewer in the hybrid top ten on Postgres, and in q16 Postgres puts an unlisted speech first, which takes the meaning search's MRR from 0.79 to 0.77. The cause wasn't examined. The limits, the speed and memory numbers and the comparison of Ask's passages are in [pgvector.md](pgvector.md).
 
 ### A deputy's vote and bill text boxes
 

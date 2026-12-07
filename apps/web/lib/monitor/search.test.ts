@@ -3,7 +3,7 @@ import {
   createDb, replaceBillAuthors, replaceSpeechWindow, replaceVotes, upsertBills, upsertMembers, upsertRollCalls, type Db,
 } from "@digestor/core/server";
 import { EMBEDDING_DIMENSIONS } from "@digestor/core";
-import { saveRecordVectors, saveSpeechChunks } from "@digestor/core/server";
+import { markEmbedded, markRecordsEmbedded, saveRecordVectors, saveSpeechChunks } from "@digestor/core/server";
 import { clearSemanticCache, meaningSearch, recordMeaning } from "./semantic";
 import { parseLanding, type LandingParams } from "./params";
 import {
@@ -403,6 +403,21 @@ describe("search by meaning in Postgres mode", () => {
     expect(r.meaning).toBe("unavailable");
   });
 
+  it("speeches: an index with gaps reports meaning unavailable, never a ranking of the part that is there", async () => {
+    const ids = await upsertMembers(db, [{ house: "camara", externalId: 1, name: "A", party: "PT", uf: "SP", photoUrl: null }]);
+    await replaceSpeechWindow(db, ids.get(1)!, "2026-02-01", "2026-11-11", [
+      { startsAt: "2026-03-01T10:00", phase: null, kind: null, summary: "", text: "Texto sobre outra coisa", keywords: "" },
+    ]);
+    const key = (await db.execute<{ speech_key: string }>("select speech_key from parl_speeches")).rows[0]!.speech_key;
+    await saveSpeechChunks(db, [{ speechKey: key, chunks: [{ text: "a", embedding: axis(0) }] }], "m");
+    const semantic = meaningSearch(db, { fetch: worker() });
+    expect((await runSearch(db, L("energia"), undefined, semantic)).speeches!.rows).toHaveLength(1);
+    await markEmbedded(db, [{ speechKey: "only-in-chroma", chunks: 3 }]);
+    const r = await runSearch(db, L("energia"), undefined, semantic);
+    expect(r.meaning).toBe("unavailable");
+    expect(r.speeches!.rows).toEqual([]);
+  });
+
   it("votes: only the deputy's records that pass the other filters are ranked", async () => {
     const ids = await upsertMembers(db, [
       { house: "camara", externalId: 1, name: "A", party: "PT", uf: "SP", photoUrl: null },
@@ -434,5 +449,7 @@ describe("search by meaning in Postgres mode", () => {
     expect(await billMeaning(db, a, {}, "energia", semantic)).toEqual({ hits: [], ok: false });
     await saveRecordVectors(db, "bill", [{ id: "1", hash: "h", embedding: axis(1) }, { id: "5001", hash: "h", embedding: axis(0) }], "m");
     expect((await billMeaning(db, a, {}, "energia", semantic)).hits.map((h) => h.id)).toEqual(["5001", "1"]);
+    await markRecordsEmbedded(db, "bill", [{ id: "7", hash: "h" }]); // in Chroma only
+    expect(await billMeaning(db, a, {}, "energia", semantic)).toEqual({ hits: [], ok: false });
   });
 });
