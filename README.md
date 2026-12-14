@@ -4,9 +4,9 @@
 
 Upload a recording or paste a YouTube link. Digestor transcribes it, proposes moments and says why it picked each one. You approve, trim and subtitle them, and it exports clips as MP4, SRT and WebVTT.
 
-![Digestor's briefing of a 19-minute US House debate: a summary, a timeline of topics and cards for the proposed moments](docs/images/briefing.png)
+![Digestor's briefing of a 14-minute US House debate on ending the penny: a summary, a timeline of topics and cards for the proposed moments](docs/images/briefing.png)
 
-*The briefing of a 19-minute debate in the US House of Representatives. Every card says whether the AI picked the moment or it was counted from the transcript.*
+*The briefing of a 14-minute debate on ending the penny in the US House of Representatives. Every card says whether the AI picked the moment or it was counted from the transcript.*
 
 **Try it:** [the open monitor of Brazil's Chamber of Deputies](https://digestor.freitasdoamaral.com/monitor) needs no account. To see the video side, [create an account](https://digestor.freitasdoamaral.com/register): the demo videos can be viewed straight away, and I approve accounts by hand before they can process videos of their own.
 
