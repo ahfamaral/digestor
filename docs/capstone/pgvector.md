@@ -1,6 +1,6 @@
 # Moving the vectors from Chroma to Postgres
 
-Case study with numbers measured on the development machine on 6 and 7 December 2026. The server's numbers are still to be added (marked below). Design: `docs/superpowers/specs/2026-12-07-pgvector-design.md`. Rollout: `docs/deploy.md`, "Once, when moving the vectors to Postgres".
+Case study with numbers measured on the development machine on 6 and 7 December 2026 and on the server on 14 December 2026, the day it switched to Postgres. Design: `docs/superpowers/specs/2026-12-07-pgvector-design.md`. Rollout: `docs/deploy.md`, "Once, when moving the vectors to Postgres".
 
 ## The problem
 
@@ -28,13 +28,13 @@ The alternative of moving only the monitor and leaving Ask on Chroma was about a
 
 The limits were fixed before anything was measured, and neither they nor the test questions were changed afterwards.
 
-| Check | Limit | Dev, 7 December | Server |
+| Check | Limit | Dev, 7 December | Server, 14 December |
 |---|---|---|---|
-| Vectors copied | all | 69,289 of 69,289 (25,843 speech chunks, 147 votes, 43,151 bills, 148 transcript chunks) | *to be added* |
-| Copied vectors equal their source | cosine ≥ 0.9999 | 1.000000 at worst (200 speech chunks, 147 votes, 200 bills) | *to be added* |
-| Recall@10 on Postgres, against Chroma on the same day | at most 0.01 lower | the same to two decimals (next table) | *to be added* |
-| Ask: passages both stores find, 8 questions per video | at least 5 of 6 | all of them, for 4 videos (one is so short that it has only 3 chunks) | *to be added* |
-| Speech search in Postgres, median of 20 | under 150 ms | 23.4 ms | *to be added* |
+| Vectors copied | all | 69,289 of 69,289 (25,843 speech chunks, 147 votes, 43,151 bills, 148 transcript chunks) | 73,692 of 73,692 (27,230 speech chunks, 161 votes, 46,181 bills, 120 transcript chunks) |
+| Copied vectors equal their source | cosine ≥ 0.9999 | 1.000000 at worst (200 speech chunks, 147 votes, 200 bills) | 1.000000 at worst |
+| Recall@10 on Postgres, against Chroma on the same day | at most 0.01 lower | the same to two decimals (next table) | the same to two decimals (below) |
+| Ask: passages both stores find, 8 questions per video | at least 5 of 6 | all of them, for 4 videos (one is so short that it has only 3 chunks) | 6 of 6 for all 8 questions, but for 1 video only: the other 4 have no search index any more |
+| Speech search in Postgres, median of 20 | under 150 ms | 23.4 ms | 58.6 ms |
 
 ### Does it find the same things?
 
@@ -47,7 +47,9 @@ Recall@10 is the share of the relevant records found among the first ten results
 | Votes and bills (8 questions), meaning | 0.75 | 0.75 | 0.75 |
 | Votes and bills, hybrid | 0.69 | 0.69 | 0.69 |
 
-Votes and bills gave the same scores for every question. That was to be expected: in Chroma mode the worker reads the stored vectors of the deputy's records by their ids and compares them itself, so they were compared exactly there too. For speeches, two of the 20 questions differ by one speech in the top ten, and the average recall is the same to two decimals. Why those two differ wasn't examined:
+On the server (14 December, with a week more of data) both stores gave the same averages: speeches 0.44 meaning and 0.54 hybrid, votes and bills 0.74 and 0.67.
+
+Votes and bills gave the same scores for every question. That was to be expected: in Chroma mode the worker reads the stored vectors of the deputy's records by their ids and compares them itself, so they were compared exactly there too. For speeches on dev, two of the 20 questions differ by one speech in the top ten, and the average recall is the same to two decimals. Why those two differ wasn't examined:
 
 - "facções criminosas dominando territórios", hybrid: one relevant speech fewer on Postgres (8 of 26 instead of 9).
 - "organized crime gangs", meaning: on Postgres another speech takes first place, and it isn't on the list of relevant ones. The average rank score of the meaning search (MRR) goes from 0.79 to 0.77 because of it; hybrid stays at 0.83.
@@ -63,33 +65,35 @@ The 100 nearest speeches of 25,843 chunks, for 20 different questions after one 
 | Median | 28.8 ms | 23.4 ms |
 | Slowest | 65.6 ms | 45.1 ms |
 | First search (the warm-up) | 218.0 ms | 130.6 ms |
-| Server, median and slowest | *to be added* | *to be added* |
+| Server (27,230 chunks), median | 57.3 ms | 58.6 ms |
+| Server, slowest | 84.4 ms | 69.0 ms |
+| Server, first search | 141.7 ms | 104.9 ms |
 
 One run of 20 searches: the two are about equally fast. Each Postgres search first checks that nothing recorded as embedded lacks its vectors, so that a half-filled index says "not available" instead of answering from a part. That check takes about 7 ms for the speeches, and about 12 ms for the deputy with 3,039 bills. A run earlier the same day, before the check existed, gave medians of 22.1 ms (Chroma) and 17.9 ms (Postgres); Chroma's own change shows how much two runs differ anyway. On 6 December a whole request to the worker (question to vector, search, answer) took 0.10 to 0.56 s the first time and 0.03 to 0.10 s when repeated. That includes the model, so it can't be compared with this table.
 
 ## Before and after
 
-| | Before | After | Server |
+| | Before (dev) | After (dev) | Server, before and after |
 |---|---|---|---|
-| Memory, Chroma | 1.06–1.12 GB on 6 Dec; 1.56 GB on 7 Dec; killed at 2.1 GB the same day | none when it is stopped; search works without it (checked). While it still runs beside Postgres: 837 MB left from earlier searches, 10 MB after a restart | *to be added* |
-| Memory, Postgres (after searches) | 190–220 MB | 196 MB with Chroma running, 227 MB with it stopped | *to be added* |
-| Memory, worker (holds the model) | 1.36 GB on 6 Dec; 1.31 GB on 7 Dec, after 4 hours | 0.94 GB, but just restarted: not a saving of this change | *to be added* |
-| Memory still available in the 3.8 GB VM | 1.26 GB with Chroma running | 2.06 GB with Chroma stopped | *to be added* |
-| Database size | 313 MB | 458 MB (speech chunks 74 MB, votes and bills 70 MB, transcripts 0.5 MB) | *to be added* |
-| Chroma's own files | 656 MB on 6 Dec, 737 MB on 7 Dec (also holds leftovers of test runs) | gone once Chroma is removed | *to be added* |
-| Backup (`pg_dump -Fc`) | 21.3 MB, without the vectors | 156.5 MB, with them, made in 18 s | *to be added* |
-| Restoring that backup into an empty database | 7 s | 12 s | *to be added* |
-| Copying all vectors | – | 20 s (a second run writes nothing, 15 s) | *to be added* |
+| Memory, Chroma | 1.06–1.12 GB on 6 Dec; 1.56 GB on 7 Dec; killed at 2.1 GB the same day | none when it is stopped; search works without it (checked). While it still runs beside Postgres: 837 MB left from earlier searches, 10 MB after a restart | 215 MB before, 203 MB after: it still runs |
+| Memory, Postgres (after searches) | 190–220 MB | 196 MB with Chroma running, 227 MB with it stopped | 386 MB before, after four weeks of running; 197 MB after, just restarted |
+| Memory, worker (holds the model) | 1.36 GB on 6 Dec; 1.31 GB on 7 Dec, after 4 hours | 0.94 GB, but just restarted: not a saving of this change | 1.3 GB before, after a week of running; 0.86 GB after, just restarted |
+| Memory still available in the 3.8 GB VM | 1.26 GB with Chroma running | 2.06 GB with Chroma stopped | 1.4 GB before, 1.8 GB after: from the restarts, not a saving of this change |
+| Database size | 313 MB | 458 MB (speech chunks 74 MB, votes and bills 70 MB, transcripts 0.5 MB) | 316 MB, then 470 MB (speech chunks 78 MB, votes and bills 75 MB, transcripts 0.4 MB) |
+| Chroma's own files | 656 MB on 6 Dec, 737 MB on 7 Dec (also holds leftovers of test runs) | gone once Chroma is removed | 386 MB, still there |
+| Backup (`pg_dump -Fc`) | 21.3 MB, without the vectors | 156.5 MB, with them, made in 18 s | 21.0 MB, then 164.6 MB, made in 38 s |
+| Restoring that backup into an empty database | 7 s | 12 s | not measured |
+| Copying all vectors | – | 20 s (a second run writes nothing, 15 s) | 60 s |
 
 With Chroma stopped, the monitor's topic search, the vote and bill boxes of the deputy with 3,039 bills, and "Ask the record" were checked in the running app with new questions: all still found results by meaning.
 
 ## What it costs
 
 - **Backups are seven times bigger** (21 to 157 MB) and will grow with every year added. In return they now contain everything search needs.
-- **The model stays in the worker.** A question still has to become a vector, so the worker keeps about 1 GB. Only Chroma's memory goes away.
+- **The model stays in the worker.** A question still has to become a vector, so the worker keeps about 1 GB. Only Chroma's memory goes away, and on the server that is about 200 MB today, far less than on dev. There the case rests on the backups, on having one system less, and on the room to grow.
 - **The saving comes last.** Until Chroma is removed both stores are written, and Chroma keeps running.
 - **An exact search gets slower in step with the data.** Four years of speeches were only simulated, with random vectors. If real numbers get near the limit, pgvector has an approximate index that can be added then.
-- **These are a laptop's numbers.** The server has fewer and slower processors. The same gate runs there before the setting is changed.
+- **The server is slower.** It has two processors, and the same speech search takes about 2.5 times as long as on dev (58.6 against 23.4 ms). Four years of speeches would be slower in step.
 
 ## How to repeat it
 
