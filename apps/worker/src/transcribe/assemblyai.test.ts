@@ -19,6 +19,19 @@ describe("mapAssemblyAI", () => {
     expect(t.words[0]).toMatchObject({ text: "Bom", startMs: 240, speaker: "A" });
   });
 
+  // Seen on a real run (2026-12-14): a request with `language_code: "en"` is answered with "en_us". The other variants
+  // are from the SDK's `TranscriptLanguageCode` type (assemblyai 4), not seen live.
+  it.each([
+    ["en_us", "en"],
+    ["en_uk", "en"],
+    ["en_au", "en"],
+    ["de_ch", "de"],
+    ["en", "en"],
+    ["haw", "haw"],
+  ])("stores the base language of %s as %s", (code, base) => {
+    expect(mapAssemblyAI({ language_code: code, audio_duration: 1, words: [] }).language).toBe(base);
+  });
+
   it("uses '?' for missing speaker and 1 for missing language confidence", () => {
     const t = mapAssemblyAI({
       language_code: "en",

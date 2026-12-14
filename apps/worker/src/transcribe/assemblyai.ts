@@ -50,6 +50,12 @@ export function throwIfError(raw: RawTranscript): void {
   }
 }
 
+/**
+ * AssemblyAI names regional variants (`en_us`, `en_uk`, `en_au`, `de_ch`) and answers `en_us` when asked for `en`. The app
+ * knows base languages only: a stored `en_us` shows as a raw code and makes English subtitles of an English video a translation.
+ */
+const baseLanguage = (code: string): string => code.split("_")[0]!;
+
 /** Words are clamped to the audio duration; without `audio_duration`, `fallbackDurationMs` is used (not 0, which would drop every word). */
 export function mapAssemblyAI(raw: RawTranscript, fallbackDurationMs = 0): Transcript {
   const durationMs = raw.audio_duration != null ? Math.round(raw.audio_duration * 1000) : Math.round(fallbackDurationMs);
@@ -68,7 +74,7 @@ export function mapAssemblyAI(raw: RawTranscript, fallbackDurationMs = 0): Trans
   }
   words.sort((a, b) => a.startMs - b.startMs);
   return TranscriptSchema.parse({
-    language: raw.language_code ?? "und",
+    language: baseLanguage(raw.language_code ?? "und"),
     languageConfidence: raw.language_confidence ?? 1,
     durationMs,
     words,
