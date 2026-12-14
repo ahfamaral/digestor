@@ -1,14 +1,30 @@
 # Digestor
 
-Digestor turns long videos (interviews, panels, hearings) into short, subtitled clips. Upload a video or audio file or paste a YouTube link, tell the app a little about the video, read an AI briefing with its highlights, pick the moments you want, trim and subtitle them, and export clips as MP4 plus SRT and WebVTT.
+**Finds the minutes worth quoting in hours of political video, and leaves every decision to a person.**
 
-Live: https://digestor.freitasdoamaral.com (password on request).
+Upload a recording or paste a YouTube link. Digestor transcribes it, proposes moments and says why it picked each one. You approve, trim and subtitle them, and it exports clips as MP4, SRT and WebVTT.
 
-Capstone cases: Case 1, a RAG assistant (Ask answers questions over a video's transcript, indexed as vectors in ChromaDB and, since December 2026, in Postgres with pgvector), and Case 2, an AI agent with function calling (Ask's tools, which change nothing without the journalist's approval, and the analysis agents).
+![Digestor's briefing of a 19-minute US House debate: a summary, a timeline of topics and cards for the proposed moments](docs/images/briefing.png)
+
+*The briefing of a 19-minute debate in the US House of Representatives. Every card says whether the AI picked the moment or it was counted from the transcript.*
+
+**Try it:** [the open monitor of Brazil's Chamber of Deputies](https://digestor.freitasdoamaral.com/monitor) needs no account. To see the video side, [create an account](https://digestor.freitasdoamaral.com/register): the demo videos can be viewed straight away, and I approve accounts by hand before they can process videos of their own.
+
+### What to look at first
+
+- **An AI agent that can't change anything by itself.** Ask drafts, trims and swaps clips, but every change stops at an approval card. The paused answer is stored in Postgres and survives a restart. [`askGraph.ts`](apps/worker/src/agents/askGraph.ts)
+- **Answers that are checked before you read them.** Quotes are compared with the transcript, and cited claims with the passage they cite. What still fails after two retries is marked "I couldn't confirm". [`verify.ts`](apps/worker/src/agents/verify.ts)
+- **A vector database replaced in production.** 73,692 vectors moved from Chroma to Postgres with the same search quality, against limits set beforehand. [Case study with numbers](docs/capstone/pgvector.md)
+- **Models chosen by measuring.** Five models, three runs each, on a two-hour debate: no model wins everywhere, and the weak spots are written down too. [Evaluation](docs/capstone/evaluation.md)
+- **A pipeline without a framework.** It ran on LangGraph for eleven days, turned out to be a straight line with one pause, and became a small step runner on Postgres. [`run.ts`](apps/worker/src/pipeline/run.ts), [why](#architecture)
+
+**What isn't proven yet:** no journalist has tested it, and several of the reference labels behind the evaluation were drafted by Claude and haven't been reviewed by me. Each result says so.
+
+**Built with** TypeScript, Next.js, Postgres (pgvector), LangChain and LangGraph, Claude, AssemblyAI, ffmpeg and Docker, by one person with Claude Code as the coding agent. It started as a Turing College capstone, for two cases: a RAG assistant (Ask answers from a video's transcript) and an AI agent with function calling (Ask's tools and the analysis agents).
 
 ## Problem
 
-Long political and interview videos hide a few minutes that matter: a heated exchange, a key argument, a light moment. Finding them means scrubbing through hours of footage, then cutting and subtitling by hand. Digestor does the first pass: it transcribes the video, understands what kind of event it is, splits it into topics, finds moments at three scales (exchange, passage, punchline), writes a grounded briefing, and leaves the final judgement to a human. Cuts never start or end mid-sentence.
+Long political and interview videos hide a few minutes that matter: a heated exchange, a key argument, a light moment. Finding them means scrubbing through hours of footage, then cutting and subtitling by hand. Digestor does the first pass: it transcribes the video, understands what kind of event it is, splits it into topics, finds moments at three scales (exchange, passage, punchline), writes a grounded briefing, and leaves the final judgement to a human. Cuts snap to whole sentences unless you choose a free cut, which carries a warning.
 
 ## How it works
 
@@ -378,8 +394,9 @@ Still open (all small):
 - Câmara monitor (preview, done): deputies, plenary speeches and roll calls since 1 Feb 2026, searchable in any language.
 - Capstone round (done, 13 Nov 2026): Ask on LangGraph with approval before any change, a verify step and clip packages; Ask across videos; audio-only sessions checked end to end; in the monitor, search by meaning, vote and bill filters (including "Different from the party's guidance"), words used more than the chamber, "Ask the record" and "Clip this speech"; evaluation of the Osang × Merkel interview, Ask and monitor search.
 - AI goes first (done, 21 Nov 2026): after the capstone review, Ask moved to the front: a goal at upload starts Ask when the video is ready, Ask docks beside the Briefing and works on Prepare, asks one clarifying question when needed, and can list, update and replace existing clips, with stale approval cards refused.
-- Public accounts (done on dev, 3 Dec 2026, not deployed yet): register and sign in with email and password, the admin approves each account and gives it credit in dollars, every paid action is charged its estimate first (videos reserve the account's longest length and give back the rest), per-account limits, a disk guard, read-only demo videos, an admin page, Impressum and privacy pages.
-- After the 1 Dec demo: paired clips (an attack and its reply, minutes apart, joined into one clip with a cut); a chat-first session screen (chat beside the draft clips).
+- Public accounts (done, live since 5 Dec 2026): register and sign in with email and password, the admin approves each account and gives it credit in dollars, every paid action is charged its estimate first (videos reserve the account's longest length and give back the rest), per-account limits, a disk guard, read-only demo videos, an admin page, Impressum and privacy pages.
+- After the journalist demo: paired clips (an attack and its reply, minutes apart, joined into one clip with a cut); a chat-first session screen (chat beside the draft clips).
+- Vectors in Postgres (done, live since 14 Dec 2026): Ask and the monitor read from pgvector; Chroma is still written and will be removed.
 - Next: the owner's review of the newer golden files (Osang interview, Bundestag, US House, Ask, monitor search); a Câmara golden video for the speaker names; for the monitor, earlier years of the legislature (2023–2025), possibly Chile after a research pass.
 - After that: a Tracker of people for all three countries (everyone, with search; stable person records across elections and mandates).
 - Later: elections data per country, presence and participation stats, judgement metrics, committee hearings.
